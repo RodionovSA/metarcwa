@@ -75,7 +75,7 @@ from typing import Literal, Tuple
 
 import torch
 
-from metarcwa.solver.base import ModalSolution, FieldSolution
+from metarcwa.solver.base import ModalSolution
 from metarcwa.solver.polarization import sp_matrix, sp_vectors
 from metarcwa.solver.blockmatrix import Block, Block2x2, apply_vec
 from metarcwa.solver.layersolver.homogeneous import homogeneous_kz
@@ -701,24 +701,3 @@ class Observables:
         inc = self._incident_flux()[..., None, None, :]                # [..., 1, 1, 2e]
         dens = dens / inc
         return dens if polarization_resolved else dens.sum(-2)
-
-
-class FieldObservables(Observables):
-    """Field-level observables built from a :class:`FieldSolution`.
-
-    Superset of :class:`Observables`: embeds the excitation-independent
-    reflection/transmission API and adds field-reconstruction-dependent
-    quantities. Not yet implemented — :class:`FieldSolution` and its field
-    pipeline (``solve_fields``) don't exist yet; see
-    ``metarcwa.solver.base.FieldSolution``.
-    """
-
-    def __init__(self, fields: FieldSolution):
-        super().__init__(fields.modal)
-        self._fields = fields
-
-    def intensity(self, grid):
-        raise NotImplementedError("Field reconstruction (solve_fields) is not implemented yet.")
-
-    def absorption_map(self, grid):
-        raise NotImplementedError("Field reconstruction (solve_fields) is not implemented yet.")

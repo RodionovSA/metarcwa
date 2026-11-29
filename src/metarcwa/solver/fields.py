@@ -93,3 +93,81 @@ def gap_amplitudes(sweep, c_inc: torch.Tensor):
         a_minus[k] = _add(apply_vec(el.S.a, a_plus[k]), r)
         right = a_minus[k]
     return tuple(a_plus), tuple(a_minus)
+
+
+def modal_coefficients(W, V, psi_L: torch.Tensor, psi_R: torch.Tensor):
+    """Mode amplitudes of an eigenmode element from the fields on its faces.
+
+    With ``Phi = [[W, W], [V, -V]]``, ``Phi^-1 (s, u) = ((W^-1 s + V^-1 u) / 2,
+    (W^-1 s - V^-1 u) / 2)``. The forward amplitude is read on the left face
+    and the backward one on the right face, so each is referenced to the face
+    where its wave enters.
+
+    Parameters
+    ----------
+    W, V : Block2x2
+        Mode matrices of the element.
+    psi_L, psi_R : torch.Tensor
+        Tangential fields ``(Sx, Sy, Ux, Uy)`` on the left / right face,
+        ``[*B, 4Nh, ncol]``.
+
+    Returns
+    -------
+    b_plus, b_minus : torch.Tensor
+        ``[*B, 2Nh, ncol]``.
+    """
+    n = psi_L.shape[-2] // 2
+    ncol = psi_L.shape[-1]
+    s = torch.cat(torch.broadcast_tensors(psi_L[..., :n, :], psi_R[..., :n, :]), dim=-1)
+    u = torch.cat(torch.broadcast_tensors(psi_L[..., n:, :], psi_R[..., n:, :]), dim=-1)
+    ws, vu = solve_vec(W, s), solve_vec(V, u)
+    return 0.5 * (ws + vu)[..., :ncol], 0.5 * (ws - vu)[..., ncol:]
+
+
+def modal_field(lam: torch.Tensor, W, V, b_plus: torch.Tensor, b_minus: torch.Tensor,
+                z_minus, k0: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+    """Tangential field ``psi(z)`` of an eigenmode element, all ``z`` at once.
+
+    ``psi(z) = [W (b+ X+ + b- X-); V (b+ X+ - b- X-)]`` with
+    ``X+ = exp(lam k0 z)``, ``X- = exp(-lam k0 (z - z_minus))``.
+
+    Parameters
+    ----------
+    lam : torch.Tensor
+        Forward modal exponents, ``[*B', 2Nh]``.
+    W, V : Block2x2
+        Mode matrices.
+    b_plus, b_minus : torch.Tensor or None
+        Forward amplitude at ``z = 0`` and backward amplitude at
+        ``z = z_minus``, ``[*B, 2Nh, ncol]``. ``None`` drops the wave (its
+        exponential is not evaluated, so it cannot overflow).
+    z_minus : torch.Tensor or float
+        Reference plane of the backward amplitude.
+    k0 : torch.Tensor
+        Free-space wavenumber, broadcastable against ``lam[..., 0]``.
+    z : torch.Tensor
+        Local positions, ``[Nz]``.
+
+    Returns
+    -------
+    torch.Tensor
+        ``[*B, Nz, 4Nh, ncol]``.
+    """
+    kl = (lam * k0[..., None])[..., :, None]                        # [*B', 2Nh, 1]
+    terms = []
+    if b_plus is not None:
+        terms.append(b_plus[..., :, None, :] * torch.exp(kl * z)[..., None])
+    if b_minus is not None:
+        terms.append(b_minus[..., :, None, :] * torch.exp(-kl * (z - z_minus))[..., None])
+    if len(terms) == 1:
+        terms.append(torch.zeros_like(terms[0]))
+    fp, fm = torch.broadcast_tensors(*terms)                        # [*B, 2Nh, Nz, ncol]
+    if b_plus is None:
+        fp, fm = fm, fp
+    shape = fp.shape
+    flat = lambda t: t.reshape(*shape[:-2], shape[-2] * shape[-1])
+    s = apply_vec(W, flat(fp + fm))
+    u = apply_vec(V, flat(fp - fm))
+    psi = torch.cat(torch.broadcast_tensors(s, u), dim=-2)          # [*B, 4Nh, Nz*ncol]
+    psi = psi.reshape(*psi.shape[:-1], shape[-2], shape[-1])
+    return psi.movedim(-3, -2)

@@ -8,3 +8,4 @@ from .model.medium import IsotropicMedium, Medium
 from .solver.base import Solver
 from .solver.config import Config, Factorization
 from .observables.base import Observables
+from .observables.fields import FieldObservables
