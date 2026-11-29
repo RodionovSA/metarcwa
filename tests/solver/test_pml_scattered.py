@@ -1,5 +1,5 @@
 # tests/solver/test_pml_scattered.py
-# PML scattered-field formulation (PLAN.md phases 5-8): background solver,
+# PML scattered-field formulation: background solver,
 # source vectors / affine S-matrices, PML observables. Small 2D problems
 # (uniform along y, PML along x) so the whole file runs in seconds.
 # See docs/PML.md.
@@ -253,7 +253,7 @@ class TestOblique:
 
 
 # ---------------------------------------------------------------------------
-# Regressions (FIX_PLAN.md)
+# Regressions
 # ---------------------------------------------------------------------------
 
 class TestRegressions:

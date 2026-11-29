@@ -1,5 +1,5 @@
 # tests/pml_scattered_validation_bench.py
-"""Validation of the PML scattered-field formulation (PLAN.md phase 7).
+"""Validation of the PML scattered-field formulation.
 
 Not a pytest module (``*_bench.py`` is not collected): run it directly,
 
