@@ -470,3 +470,94 @@ class FieldObservables(Observables):
             ph = self._background_phase(x, y, bloch)                  # [*B, Np]
             out = out + self._background(z, comps) * ph[..., None, None]
         return self._excite(out, excitation, 2)
+
+    # -- derived quantities ----------------------------------------------------
+
+    def _incident_power(self, excitation) -> torch.Tensor:
+        """z-flux density of the incident wave (units of ``sqrt(eps0/mu0)``):
+        ``[*B, 2]`` per unit s/p wave, ``[*B]`` for an excitation."""
+        if self.modal.background is not None:
+            inc = self._incident_flux()
+        else:
+            op = self.modal.prepared.ops[0]
+            c = self.fields.excitation
+            s, u = apply_vec(op.W, c), apply_vec(op.V, c)
+            Nh = s.shape[-2] // 2
+            inc = self._flux(s[..., :Nh, :], s[..., Nh:, :], u[..., :Nh, :], u[..., Nh:, :]).sum(-2)
+        if excitation is None:
+            return inc
+        a = torch.as_tensor(excitation, device=inc.device)
+        return inc[..., 0] * (a.abs() ** 2).sum(-1)
+
+    def poynting_z(self, z, which: str = "total", excitation=None) -> torch.Tensor:
+        """Cell-averaged z-flux through the planes ``z``, normalized to the
+        incident flux (the transmittance below the stack, ``1 - R`` above it
+        for a lossless stack without a PML).
+
+        Computed from the field harmonics (Parseval). Under a PML the
+        background part uses the grid harmonics of ``exp(j k_par . r)`` (see
+        :meth:`fourier`).
+
+        Returns
+        -------
+        torch.Tensor
+            ``[*B, Nz, 2]`` (unit s, p), or ``[*B, Nz]`` with ``excitation``.
+        """
+        f = self._excite(self.fourier(z, "tangential", which), excitation, 0)
+        if excitation is None:
+            sx, sy, ux, uy = (f[..., i, :, :] for i in range(4))     # [*B, Nz, Nh, 2]
+        else:
+            sx, sy, ux, uy = (f[..., i, :] for i in range(4))        # [*B, Nz, Nh]
+        flux = self._flux(sx, sy, ux, uy).sum(-2 if excitation is None else -1)
+        inc = self._incident_power(excitation)
+        return flux / inc.unsqueeze(-2 if excitation is None else -1)
+
+    def intensity(self, z, grid: tuple[int, int] | None = None, which: str = "total",
+                  excitation=None, bloch: bool = True) -> torch.Tensor:
+        """``|E|^2`` on ``xy`` planes (incident wave of unit amplitude).
+
+        Returns
+        -------
+        torch.Tensor
+            ``[*B, Nz, ny, nx, 2]``, or ``[*B, Nz, ny, nx]`` with ``excitation``.
+        """
+        E = self.field_xy(z, grid, "E", which, excitation, bloch)
+        return (E.abs() ** 2).sum(-4 if excitation is None else -3)
+
+    def absorption_map(self, z, which: str = "total", excitation=None) -> torch.Tensor:
+        """Absorbed power density ``(k0 / 2) Im(eps) |E|^2``, normalized to the
+        incident flux, on the pattern grid ``(Config.ny, Config.nx)``.
+
+        Its integral over ``z`` (cell-averaged in ``xy``) is the absorbed
+        fraction; units are ``1 / length``.
+
+        Returns
+        -------
+        torch.Tensor
+            ``[*B, Nz, ny, nx, 2]``, or ``[*B, Nz, ny, nx]`` with ``excitation``.
+        """
+        prepared = self.modal.prepared
+        ls, spec = prepared.layersolver, prepared.model_spec
+        ny, nx = ls.config.ny, ls.config.nx
+        lead = len(self._batch)
+        reg = ls.config.grazing_eps_reg
+        ops = prepared.ops
+
+        def eps_of(k, zl):
+            element = (spec.incidence if k == 0 else
+                       spec.transmission if k == len(ops) - 1 else spec.layers[k - 1])
+            if isinstance(element, PatternedLayer):
+                e = to_complex(ls.eps_grid(element)[0])               # [*E, ny, nx]
+            else:
+                eps = getattr(element, "medium", element).eps
+                e = to_complex(_regularize_eps(eps, reg))[..., None, None].expand(*eps.shape, ny, nx)
+            e = e.reshape(*e.shape[:-2], *([1] * (lead - (e.ndim - 2))), 1, ny, nx)
+            return e.expand(*self._batch, len(zl), ny, nx)
+
+        eps = self._by_element(z, eps_of, -3)                          # [*B', Nz, ny, nx]
+        k0 = self._k0(lead)[..., None, None, None]
+        I = self.intensity(z, (ny, nx), which, excitation)
+        inc = self._incident_power(excitation)
+        if excitation is None:
+            return 0.5 * k0[..., None] * eps.imag[..., None] * I / inc[..., None, None, None, :]
+        return 0.5 * k0 * eps.imag * I / inc[..., None, None, None]

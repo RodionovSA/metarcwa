@@ -34,7 +34,7 @@ config = Config.from_yaml("config.yaml")
 - `examples/` — curated, validated notebooks: `uniform_layer` / `interface` (checked against
   TMM/Fresnel), `1d_grating`, `2d_grating`, `compare_factorization`, `compare_solvers`,
   `convergence_test`, `pml_isolated_structures` (PML, normal incidence), `pml_oblique_incidence`
-  (PML scattered-field formulation).
+  (PML scattered-field formulation), `fields` (field maps, flux, absorption; PML scattered fields).
 - `notebooks/` — scratch/dev notebooks (`example`, `model_tests`, `test_solver`, `tvf_playground`, …).
 
 > Lint / type-check: none configured. No CI (`.github/` absent).
@@ -69,8 +69,11 @@ Re-preparing after changes:
 - **Thickness only** → nothing; operators hold a reference to the thickness tensor and read it
   at `smatrix()` time, so autograd / in-place `nn.Parameter` updates just work.
 
-`Solver.run(fields=True)` / `FieldSolution` / `FieldObservables` are **not implemented**
-(raise `NotImplementedError`).
+`Solver.run(fields=True)` (≡ `run(prepared, fields=True)`) returns a `FieldSolution`: the
+`ModalSolution` plus forward/backward vacuum amplitudes in every gap between elements (backward
+vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=True)` →
+`StackSweep`). `FieldObservables(field_solution)` evaluates E/H at any `z` from it
+(`docs/fields.md`).
 
 ### `src/metarcwa/model/` — problem description
 
@@ -90,17 +93,18 @@ Re-preparing after changes:
 
 | File/pkg | Responsibility |
 |----------|----------------|
-| `base.py` | Functional core `build_layersolver` / `prepare` / `reprepare` / `run` + `PreparedStack`, `ModalSolution` (`S11`, `S21`), `FieldSolution` (stub); `Solver` is a thin class wrapper (`.run()`, `.reprepare(layer_indices)`) |
+| `base.py` | Functional core `build_layersolver` / `prepare` / `reprepare` / `run` + `PreparedStack`, `ModalSolution` (`S11`, `S21`), `FieldSolution` (gap amplitudes), `StackSweep`; `Solver` is a thin class wrapper (`.run()`, `.reprepare(layer_indices)`) |
 | `config.py` | `Config` + `Factorization` dataclasses; grid/truncation/dtype/device/solver switches |
 | `harmonics.py` | Harmonic index map `(m,n)`, truncation, in-plane wavevectors `kx`/`ky` |
 | `smatrix.py` | `S_boundary`, `S_prop`, `S_layer`: per-interface/layer S-matrix builders; `AffineS(S, e_L, e_R)` + extended `.star()` for layers with sources (PML scattered field) |
 | `pml.py` | `stretched_k`: dense stretched `K̃x = [[1/s_x]] Kx`, `K̃y` (Laurent or inverse) |
 | `background.py` | `solve_background` → `BackgroundField`: 1-harmonic solve of the background stack (patterned → `medium_void`) for unit s/p incidence = `E_inc` per layer; built from `homogeneous_modes` / `S_boundary` / `S_prop` / `.star` with size-1 DIAG leaves |
 | `polarization.py` | `sp_vectors` / `sp_matrix`: the s/p tangential-E basis (with the `rho → 0` fallback), shared by `background.py` and `Observables` |
-| `scattered.py` | PML scattered-field source: `layer_source` (FFT of `Δε e^{jk∥·r}` → `f`), `modal_affine` (closed form, stable `phi1`), `transfer_affine` (augmented `matrix_exp` per slice + phase-shifted squaring), `layer_affine` |
+| `scattered.py` | PML scattered-field source: `layer_source` (FFT of `Δε e^{jk∥·r}` → `f`, `g`), `modal_affine` (closed form, stable `phi1`), `phi_solve`, `transfer_affine` (augmented `matrix_exp` per slice + phase-shifted squaring), `layer_affine` |
+| `fields.py` | Field numerics: `incident_amplitudes`, `gap_amplitudes` (backward sweep, also for matexp sub-slices), `modal_coefficients` / `modal_field` / `modal_particular` (eigenmode interior, stable reference planes), `transfer_slices` / `transfer_field` (matexp interior: sub-stack of slices + intra-slice `expm`), `longitudinal` (`Ez`, `Hz`) |
 | `blockmatrix.py` | `Block` / `Block2x2`: structured operator algebra + Redheffer star product; `apply_vec` / `solve_vec` (operator × dense vector) |
 | `convolution.py` | Fourier convolution matrix helpers |
-| `layersolver/base.py` | `LayerSolver`: `.prepare(element)` builds a `LayerOperator` (expensive: TVF/convolution/eigendecomp, unless `modesolver="matexp"` — see gotchas); `.smatrix(op)` delegates to `op.smatrix(background)` (cheap, unless `matexp`); `.run(element)` = both (there is no `.solve()`); precomputes vacuum modes `W0`/`V0`/`background` |
+| `layersolver/base.py` | `LayerSolver`: `.prepare(element)` builds a `LayerOperator` (expensive: TVF/convolution/eigendecomp, unless `modesolver="matexp"` — see gotchas); `.smatrix(op)` delegates to `op.smatrix(background)` (cheap, unless `matexp`); `.run(element)` = both (there is no `.solve()`); `.eps_grid(layer)` (regularized patterned grid, shared with field `Ez`); precomputes vacuum modes `W0`/`V0`/`background` |
 | `layersolver/operator.py` | `LayerOperator`: structural `Protocol` (`thickness`, `.smatrix()`, `.transfer()`), not one concrete type — matches the `Entry` Protocol pattern in `blockmatrix.py`. `ModalOperator` is the `(lam, W, V, thickness)` implementation used by `eigsolver`/`homogeneous_modes`. `Background` bundles `W0`/`V0`/`wvl`. |
 | `layersolver/homogeneous.py` | `homogeneous_modes`: closed-form modes (no eigensolver) |
 | `layersolver/_modes.py` | Shared by both mode solvers: `_branch_select`, regularized `1/λ` (`_lam_inv_block`), `_regularize_eps` (grazing), opt-in `_warn_grazing` |
@@ -111,12 +115,12 @@ Re-preparing after changes:
 | `tvf/tvf_utils.py` | TVF field math: periodic gradients, Fourier loss, normalization |
 | `tvf/optimizers.py` | `make_optimizer`: Newton + other TVF direction-field optimizers |
 
-### `src/metarcwa/observables/base.py` — post-processing
+### `src/metarcwa/observables/` — post-processing
 
 | Class | Responsibility |
 |-------|----------------|
 | `Observables(modal_solution)` | s/p Jones matrices per diffraction channel: `.jones(kind, in_order, out_order)` → `[..., 2, 2]`; `.reflection(pol)` / `.transmission(pol)` → (co, cross) amplitudes; `.scatter(excitation, ...)` for arbitrary `(a_s, a_p)`. Returns amplitudes, not power — the caller applies `|·|²` and the transmission Poynting-flux factor (see `examples/interface.ipynb`). Under a PML only order `(0, 0)`; with the scattered-field formulation also `background_jones`, `scattered_coefficients` / `scattered_field` (grid), `scattered_power`, `extinction`, `scattering_pattern` (angular dσ/dΩ, or dσ'/dθ for a one-axis PML) (`region="cell" \| "physical"`), see `docs/PML.md` "Observables". |
-| `FieldObservables` | Field-level API (`intensity`, `absorption_map`) — **stub**, raises `NotImplementedError` |
+| `FieldObservables(field_solution)` (`fields.py`) | Subclass of `Observables`. `.fourier(z, components, which)` → `[*B, Nz, C, Nh, 2]` (absolute `z`, `0` = top of first layer; grouped by element, per-element `z`-independent data cached); real space `.field_xy` (`ifft2`), `.field_xz` / `.field_yz` / `.field_points` (direct phase-matrix sum, no grid); `.poynting_z`, `.intensity`, `.absorption_map` (normalized to incident flux). Components `Ex..Hz` (`H` = normalized `U`); `which="total"\|"scattered"\|"background"` under the scattered formulation. See `docs/fields.md`. |
 
 `src/metarcwa/_dtypes.py` — `to_complex` / `to_real` / `_REAL_TO_COMPLEX`, shared by `model` and
 `solver` (lives at package root so `solver` never imports `model` utils).
@@ -237,6 +241,15 @@ Re-preparing after changes:
 - Source phase convention: pixel `i` at `x = i·px/nx` (FFT convention of `convolution_matrix`); the
   background/scattered fields share it.
 
+**Field-specific:**
+- Gap amplitudes come from a backward *vector* sweep over the retained prefixes (not autograd
+  backprop, no `S21^{-1}`); eigenmode interiors reference the forward wave to the left face and the
+  backward wave to the right face (never `op.transfer`, which overflows in thick evanescent layers).
+- `torch.linalg.lu_solve` gives wrong results on LU factors reshaped after `lu_factor`: reshape the
+  matrix to the batch dims first, then factorize (`FieldObservables._eps_solve`).
+- Layer thicknesses are often float32-rounded (`0.2` → `0.20000000298`): build `z` grids that must
+  align with interfaces/slices from `FieldObservables.interfaces`, not literals.
+
 ---
 
 ## Detailed docs (`docs/`)
@@ -252,3 +265,4 @@ Re-preparing after changes:
 | `blockmatrix.md` | `Block`/`Block2x2` system (SCALAR/DIAG/DENSE); memory savings; Schur-complement inverse |
 | `PML.md` | Lateral PML: coordinate stretching, `K̃`, factorization, scattered-field formulation, affine S-matrices, PML observables |
 | `matrixexp.md` | Matrix-exponential patterned-layer solver (`modesolver="matexp"`) — system matrix, T→S conversion, slicing for stability, cost-model inversion |
+| `fields.md` | Field reconstruction: gap amplitudes (backward sweep), interior fields per operator type, `Ez`/`Hz`, real-space API, PML scattered fields, validation |

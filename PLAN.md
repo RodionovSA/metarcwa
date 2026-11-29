@@ -1,5 +1,7 @@
 # Field solver — implementation plan
 
+**Status:** phases 0–6 implemented (branch `fieldsolver`); see `docs/fields.md`.
+
 Goal: `run(prepared, fields=True)` returns a `FieldSolution` that holds enough
 per-element data to evaluate the full E/H field (all six components) anywhere in
 the stack, for both modesolvers and for the PML scattered-field formulation.
