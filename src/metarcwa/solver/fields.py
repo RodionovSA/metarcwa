@@ -27,6 +27,8 @@ import torch
 from metarcwa.solver.blockmatrix import apply_vec, solve_vec
 from metarcwa.solver.layersolver._modes import _regularize_eps
 from metarcwa.solver.layersolver.homogeneous import homogeneous_kz
+from metarcwa.solver.layersolver.matexpsolver import (
+    slice_count, system_matrix, transfer_matrix, transfer_to_smatrix)
 from metarcwa.solver.polarization import sp_matrix
 from metarcwa.solver.smatrix import _add
 
@@ -200,3 +202,102 @@ def longitudinal(psi: torch.Tensor, Kx, Ky, eps_solve, want_ez: bool = True,
     sz = 1j * eps_solve(apply_vec(Ky, ux) - apply_vec(Kx, uy)) if want_ez else None
     uz = 1j * (apply_vec(Ky, sx) - apply_vec(Kx, sy)) if want_hz else None
     return sz, uz
+
+
+def transfer_slices(op, psi_L: torch.Tensor, psi_R: torch.Tensor, wvl: torch.Tensor):
+    """Tangential fields on the slice boundaries of a matrix-exponential layer.
+
+    The layer is the sub-stack of ``n`` identical slices of
+    :meth:`TransferOperator.smatrix`, each an S-matrix ``S`` referenced to the
+    gap medium. The incoming waves are the gap-medium forward amplitude on the
+    left face and backward amplitude on the right face; the slice-boundary
+    amplitudes then follow from the same backward sweep as
+    :func:`gap_amplitudes`, with the prefixes ``S^{⋆j}``.
+
+    Parameters
+    ----------
+    op : TransferOperator
+        The layer operator.
+    psi_L, psi_R : torch.Tensor
+        Tangential fields on the left / right face, ``[*B, 4Nh, ncol]``.
+    wvl : torch.Tensor
+        Free-space wavelengths, ``[N_wl]``.
+
+    Returns
+    -------
+    h : torch.Tensor
+        Slice thickness.
+    psi : torch.Tensor
+        Fields at depths ``j h``, ``j = 0..n-1``, ``[*B, n, 4Nh, ncol]``.
+    """
+    k0 = 2 * torch.pi / torch.as_tensor(wvl)
+    n = slice_count(op.lam_bound, k0, op.thickness, op.config)
+    h = op.thickness / n
+    gb = op.gap_background
+    S = transfer_to_smatrix(transfer_matrix(system_matrix(op.P, op.Q), op.Nh, k0, h), gb)
+    b_plus, b_minus = modal_coefficients(gb.W0, gb.V0, psi_L, psi_R)
+
+    prefixes = [None, S]
+    for _ in range(2, n):
+        prefixes.append(prefixes[-1].star(S))
+    f, g = [None] * n, [None] * n
+    right = b_minus                                   # g_{j+1}
+    for j in reversed(range(1, n)):
+        Pj = prefixes[j]
+        r = apply_vec(S.b, right)
+        M = Pj.d @ S.a
+        f[j] = solve_vec(M.eye_like() - M, apply_vec(Pj.c, b_plus) + apply_vec(Pj.d, r))
+        g[j] = apply_vec(S.a, f[j]) + r
+        right = g[j]
+    f[0] = b_plus
+    g[0] = apply_vec(S.a, b_plus) + apply_vec(S.b, right)
+    psi = [torch.cat(torch.broadcast_tensors(apply_vec(gb.W0, fj + gj), apply_vec(gb.V0, fj - gj)),
+                     dim=-2) for fj, gj in zip(f, g)]
+    return h, torch.stack(torch.broadcast_tensors(*psi), dim=-3)
+
+
+def transfer_field(op, h: torch.Tensor, psi_slices: torch.Tensor, k0: torch.Tensor,
+                   z: torch.Tensor) -> torch.Tensor:
+    """Tangential field of a matrix-exponential layer at local depths ``z``.
+
+    ``psi(z) = expm(A k0 delta) psi(j h)`` with ``j`` the slice holding ``z``
+    and ``delta = z - j h <= h`` (bounded by the slicing exponent budget).
+    One ``expm`` per distinct offset ``delta``.
+
+    Parameters
+    ----------
+    op : TransferOperator
+        The layer operator.
+    h : torch.Tensor
+        Slice thickness.
+    psi_slices : torch.Tensor
+        Slice-boundary fields from :func:`transfer_slices`, ``[*B, n, 4Nh, ncol]``.
+    k0 : torch.Tensor
+        Free-space wavenumber, broadcastable against the batch dims of ``A``.
+    z : torch.Tensor
+        Local depths ``[Nz]`` in ``[0, d]``.
+
+    Returns
+    -------
+    torch.Tensor
+        ``[*B, Nz, 4Nh, ncol]``.
+    """
+    n = psi_slices.shape[-3]
+    # Round-off tolerance: a depth on a slice boundary belongs to the next slice.
+    j = torch.clamp(torch.floor(z.detach() / h.detach() + 1e-9), 0, n - 1).long()
+    delta = z - j * h
+    key = torch.round(delta.detach() / h.detach() * 1e9).long()
+    uniq, inv = torch.unique(key, return_inverse=True)
+    rep = torch.zeros(len(uniq), dtype=torch.long, device=z.device)
+    rep[inv] = torch.arange(len(z), device=z.device)
+    A = system_matrix(op.P, op.Q).to_dense(op.Nh)                  # [*B', 4Nh, 4Nh]
+    kd = k0[..., None] * delta[rep]                                 # [*B', U]
+    E = torch.linalg.matrix_exp(A[..., None, :, :] * kd[..., None, None])   # [*B', U, 4Nh, 4Nh]
+    psi_j = psi_slices[..., j, :, :].to(E.dtype)                   # [*B, Nz, 4Nh, ncol]
+    pieces, order = [], []
+    for u in range(len(uniq)):
+        idx = (inv == u).nonzero(as_tuple=True)[0]
+        pieces.append(E[..., u:u + 1, :, :] @ psi_j[..., idx, :, :])
+        order.append(idx)
+    out = torch.cat(pieces, dim=-3)
+    return out[..., torch.argsort(torch.cat(order)), :, :]

@@ -40,8 +40,10 @@ from metarcwa.observables.base import Observables
 from metarcwa.solver.base import FieldSolution
 from metarcwa.solver.blockmatrix import apply_vec
 from metarcwa.solver.convolution import convolution_matrix
-from metarcwa.solver.fields import longitudinal, modal_coefficients, modal_field, specular_index
+from metarcwa.solver.fields import (longitudinal, modal_coefficients, modal_field,
+                                    specular_index, transfer_field, transfer_slices)
 from metarcwa.solver.layersolver._modes import _regularize_eps
+from metarcwa.solver.layersolver.matexpsolver import TransferOperator
 from metarcwa.solver.layersolver.operator import ModalOperator
 
 COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
@@ -108,14 +110,14 @@ class FieldObservables(Observables):
                                                  apply_vec(bg.V0, ap - am)), dim=-2)
 
     def _element_coefficients(self, k: int) -> tuple:
-        """``(b_plus, b_minus, z_minus)`` of element ``k`` (cached)."""
+        """``z``-independent data of element ``k`` (cached): ``(b_plus,
+        b_minus, z_minus)`` of an eigenmode element, ``(h, psi_slices)`` of
+        a matrix-exponential layer."""
         if k in self._coeffs:
             return self._coeffs[k]
         fs = self.fields
         ops = self.modal.prepared.ops
         op = ops[k]
-        if not isinstance(op, ModalOperator):
-            raise NotImplementedError(f"fields inside {type(op).__name__} are not implemented yet")
         if k == 0:
             b_plus = None if self.modal.background is not None else fs.excitation
             out = (b_plus, fs.reflected, 0.0)
@@ -125,15 +127,26 @@ class FieldObservables(Observables):
             if self.modal.background is not None and op.source is not None:
                 raise NotImplementedError(
                     "scattered fields inside patterned layers are not implemented yet")
-            bp, bm = modal_coefficients(op.W, op.V, self._gap_psi(k - 1), self._gap_psi(k))
-            out = (bp, bm, op.thickness)
+            psi_L, psi_R = self._gap_psi(k - 1), self._gap_psi(k)
+            if isinstance(op, ModalOperator):
+                bp, bm = modal_coefficients(op.W, op.V, psi_L, psi_R)
+                out = (bp, bm, op.thickness)
+            elif isinstance(op, TransferOperator):
+                out = transfer_slices(op, psi_L, psi_R, self.modal.prepared.layersolver.wvl)
+            else:
+                raise NotImplementedError(f"fields inside {type(op).__name__} are not supported")
         self._coeffs[k] = out
         return out
 
     def _element_psi(self, k: int, z: torch.Tensor) -> torch.Tensor:
         """Tangential field of element ``k`` at local depths ``z``, ``[*B', Nz, 4Nh, 2]``."""
         op = self.modal.prepared.ops[k]
-        b_plus, b_minus, z_minus = self._element_coefficients(k)
+        data = self._element_coefficients(k)
+        if isinstance(op, TransferOperator):
+            h, psi_slices = data
+            k0 = self._k0(psi_slices.ndim - 3)
+            return transfer_field(op, h, psi_slices, k0, z)
+        b_plus, b_minus, z_minus = data
         k0 = self._k0(op.lam.ndim - 1)
         return modal_field(op.lam, op.W, op.V, b_plus, b_minus, z_minus, k0, z)
 
