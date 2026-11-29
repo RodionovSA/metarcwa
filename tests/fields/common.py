@@ -21,18 +21,18 @@ def ridge(L, frac=0.15):
 
 
 def make_model(pml=False, theta=0.2, eps_film=2.0, eps_inc=1.0, eps_t=2.25,
-               patterned=True, wavelength=(0.8, 0.9)):
-    """Incidence | film 0.2 | (ridge 0.3) | transmission."""
+               patterned=True, wavelength=(0.8, 0.9), phi=0.0, ridge_thickness=0.3):
+    """Incidence | film 0.2 | (ridge) | transmission."""
     L = 2.0 if pml else 1.0
     layers = [Layer(medium_solid=medium(eps_film), thickness=0.2)]
     if patterned:
         layers.append(Layer(medium_solid=medium(4.0), medium_void=medium(1.0),
-                            shape_fn=ridge(L), thickness=0.3))
+                            shape_fn=ridge(L), thickness=ridge_thickness))
     stack = Stack(medium(eps_inc), layers, medium(eps_t), Lattice.rectangular(L, 0.5),
                   pml=PML(width=(0.5, 0.0)) if pml else None)
     as64 = lambda v: torch.as_tensor(v, dtype=DT)
     return Model(stack, Source(wavelength=as64(list(wavelength)), theta=as64(theta),
-                               phi=as64(0.0)))
+                               phi=as64(phi)))
 
 
 def make_config(**kw):

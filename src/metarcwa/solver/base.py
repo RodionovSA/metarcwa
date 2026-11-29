@@ -423,7 +423,7 @@ def run(prepared: PreparedStack, fields: bool = False) -> ModalSolution | FieldS
     if not fields:
         return sol
     c_inc = field_amps.incident_amplitudes(prepared, sol.background is not None)
-    a_plus, a_minus = field_amps.gap_amplitudes(sweep, c_inc)
+    a_plus, a_minus = field_amps.gap_amplitudes(sweep.prefixes, sweep.elements, c_inc)
     reflected = _add(apply_vec(sol.S11, c_inc), sol.e_L)
     transmitted = _add(apply_vec(sol.S21, c_inc), sol.e_R)
     return FieldSolution(sol, a_plus, a_minus, c_inc, reflected, transmitted)

@@ -69,9 +69,13 @@ class SourceTerms:
     lam_bg : torch.Tensor
         Forward modal exponent of the background medium of the layer,
         shape ``B``.
+    g : torch.Tensor or None
+        Fourier coefficients of ``Delta eps exp(j k_par . r)``,
+        ``[*B, Nh, 1]`` (``F_z = g E_inc,z``).
     """
     f: torch.Tensor
     lam_bg: torch.Tensor
+    g: torch.Tensor | None = None
 
 
 # -- stable exponential integrals ------------------------------------------
@@ -200,7 +204,7 @@ def layer_source(source: SourceData, i: int, bg: BackgroundField,
             fu = fu + apply_vec(qfact, torch.cat(_bcast(phi * Ex, phi * Ey), dim=-2))
         cols.append(torch.cat(_bcast(fs, fu), dim=-2))
     f = torch.cat(_bcast(*cols), dim=-1)                          # [*B,4Nh,4]
-    return SourceTerms(f=f, lam_bg=bg.lam[i])
+    return SourceTerms(f=f, lam_bg=bg.lam[i], g=g)
 
 
 # -- affine S-matrix of a layer --------------------------------------------
@@ -210,6 +214,18 @@ def _sandwich(core: AffineS, background: Background, W, V) -> AffineS:
     S_in = S_boundary(background.W0, background.V0, W, V)
     S_out = Block2x2(S_in.d, S_in.c, S_in.b, S_in.a)
     return AffineS(S_in).star(core).star(AffineS(S_out))
+
+
+def phi_solve(op: ModalOperator, f: torch.Tensor) -> torch.Tensor:
+    """``Phi^-1 f`` with the gap matrix ``Phi = [[W, W], [V, -V]]`` of ``op``,
+    using the factorization prepared with the layer when there is one."""
+    if op.source is not None and op.source.phi_lu is not None:
+        LU, piv = op.source.phi_lu                                # factorized in prepare()
+        batch = torch.broadcast_shapes(LU.shape[:-2], f.shape[:-2])
+        return torch.linalg.lu_solve(LU.expand(*batch, *LU.shape[-2:]),
+                                     piv.expand(*batch, piv.shape[-1]),
+                                     f.expand(*batch, *f.shape[-2:]).to(LU.dtype))
+    return solve_vec(Block2x2(op.W, op.W, op.V, -op.V), f)
 
 
 def modal_affine(op: ModalOperator, background: Background, src: SourceTerms) -> AffineS:
@@ -229,14 +245,7 @@ def modal_affine(op: ModalOperator, background: Background, src: SourceTerms) ->
     Nh2 = op.lam.shape[-1]
     k0 = 2 * torch.pi / background.wvl.reshape(-1, *([1] * (op.lam.ndim - 1)))
     d = k0 * op.thickness                                         # [N_wl,1,..,1]
-    if op.source is not None and op.source.phi_lu is not None:
-        LU, piv = op.source.phi_lu                                # factorized in prepare()
-        batch = torch.broadcast_shapes(LU.shape[:-2], src.f.shape[:-2])
-        q = torch.linalg.lu_solve(LU.expand(*batch, *LU.shape[-2:]),
-                                  piv.expand(*batch, piv.shape[-1]),
-                                  src.f.expand(*batch, *src.f.shape[-2:]).to(LU.dtype))
-    else:
-        q = solve_vec(Block2x2(op.W, op.W, op.V, -op.V), src.f)   # [*B,4Nh,4]
+    q = phi_solve(op, src.f)                                      # [*B,4Nh,4]
     gp, gm = q[..., :Nh2, :], q[..., Nh2:, :]
     lam = op.lam[..., :, None]                                    # [*B,2Nh,1]
     mu = src.lam_bg[..., None, None]                              # [*B,1,1]

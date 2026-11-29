@@ -22,6 +22,8 @@ block is inverted.
 
 from __future__ import annotations
 
+import itertools
+
 import torch
 
 from metarcwa.solver.blockmatrix import apply_vec, solve_vec
@@ -30,7 +32,8 @@ from metarcwa.solver.layersolver.homogeneous import homogeneous_kz
 from metarcwa.solver.layersolver.matexpsolver import (
     slice_count, system_matrix, transfer_matrix, transfer_to_smatrix)
 from metarcwa.solver.polarization import sp_matrix
-from metarcwa.solver.smatrix import _add
+from metarcwa.solver.scattered import _affine_slice, exp_integral
+from metarcwa.solver.smatrix import AffineS, _add
 
 
 def specular_index(m_flat: torch.Tensor, n_flat: torch.Tensor) -> int:
@@ -65,29 +68,37 @@ def incident_amplitudes(prepared, scattered: bool) -> torch.Tensor:
     return solve_vec(prepared.ops[0].W, t) if ls.stretched else t
 
 
-def gap_amplitudes(sweep, c_inc: torch.Tensor):
-    """Forward / backward vacuum amplitudes in every gap.
+def gap_amplitudes(prefixes, elements, c_left: torch.Tensor,
+                   c_right: torch.Tensor | None = None):
+    """Forward / backward amplitudes in every gap of a composed stack.
+
+    Gap ``k`` lies between the part ``prefixes[k]`` (everything to its left,
+    composed) and ``elements[k + 1]``; nothing but ``c_right`` comes in from
+    the right of the last element.
 
     Parameters
     ----------
-    sweep : StackSweep
-        Element and prefix S-matrices from ``run(fields=True)``.
-    c_inc : torch.Tensor
-        Incident amplitudes, ``[*B, 2Nh, ncol]``.
+    prefixes : sequence of AffineS
+        Left parts; only ``.S.c``, ``.S.d`` and ``e_R`` are read.
+    elements : sequence of AffineS
+        Elements; only ``.S.a``, ``.S.b`` and ``e_L`` are read.
+    c_left : torch.Tensor
+        Amplitude incoming from the left, ``[*B, 2Nh, ncol]``.
+    c_right : torch.Tensor, optional
+        Amplitude incoming from the right of the last element.
 
     Returns
     -------
     a_plus, a_minus : tuple of torch.Tensor
-        One ``[*B, 2Nh, ncol]`` tensor per gap ``k = 0..L``.
+        One ``[*B, 2Nh, ncol]`` tensor per gap.
     """
-    E, P = sweep.elements, sweep.prefixes
-    n_gap = len(P)
+    n_gap = len(prefixes)
     a_plus, a_minus = [None] * n_gap, [None] * n_gap
-    right = None                                    # a_minus[k + 1]
+    right = c_right                                 # a_minus[k + 1]
     for k in reversed(range(n_gap)):
-        el, pk = E[k + 1], P[k]
+        el, pk = elements[k + 1], prefixes[k]
         r = el.e_L if right is None else _add(apply_vec(el.S.b, right), el.e_L)
-        rhs = _add(apply_vec(pk.S.c, c_inc), pk.e_R)
+        rhs = _add(apply_vec(pk.S.c, c_left), pk.e_R)
         if r is not None:
             rhs = rhs + apply_vec(pk.S.d, r)
         M = pk.S.d @ el.S.a
@@ -95,6 +106,18 @@ def gap_amplitudes(sweep, c_inc: torch.Tensor):
         a_minus[k] = _add(apply_vec(el.S.a, a_plus[k]), r)
         right = a_minus[k]
     return tuple(a_plus), tuple(a_minus)
+
+
+def _mode_to_psi(W, V, fp: torch.Tensor, fm: torch.Tensor) -> torch.Tensor:
+    """``[W (fp + fm); V (fp - fm)]`` for ``[*B, 2Nh, Nz, ncol]`` amplitudes,
+    returned as ``[*B, Nz, 4Nh, ncol]``."""
+    fp, fm = torch.broadcast_tensors(fp, fm)
+    shape = fp.shape
+    flat = lambda t: t.reshape(*shape[:-2], shape[-2] * shape[-1])
+    s = apply_vec(W, flat(fp + fm))
+    u = apply_vec(V, flat(fp - fm))
+    psi = torch.cat(torch.broadcast_tensors(s, u), dim=-2)          # [*B, 4Nh, Nz*ncol]
+    return psi.reshape(*psi.shape[:-1], shape[-2], shape[-1]).movedim(-3, -2)
 
 
 def modal_coefficients(W, V, psi_L: torch.Tensor, psi_R: torch.Tensor):
@@ -163,20 +186,65 @@ def modal_field(lam: torch.Tensor, W, V, b_plus: torch.Tensor, b_minus: torch.Te
         terms.append(b_minus[..., :, None, :] * torch.exp(-kl * (z - z_minus))[..., None])
     if len(terms) == 1:
         terms.append(torch.zeros_like(terms[0]))
-    fp, fm = torch.broadcast_tensors(*terms)                        # [*B, 2Nh, Nz, ncol]
+    terms = torch.broadcast_tensors(*terms)
+    fp, fm = terms                                                  # [*B, 2Nh, Nz, ncol]
     if b_plus is None:
         fp, fm = fm, fp
-    shape = fp.shape
-    flat = lambda t: t.reshape(*shape[:-2], shape[-2] * shape[-1])
-    s = apply_vec(W, flat(fp + fm))
-    u = apply_vec(V, flat(fp - fm))
-    psi = torch.cat(torch.broadcast_tensors(s, u), dim=-2)          # [*B, 4Nh, Nz*ncol]
-    psi = psi.reshape(*psi.shape[:-1], shape[-2], shape[-1])
-    return psi.movedim(-3, -2)
+    return _mode_to_psi(W, V, fp, fm)
+
+
+def modal_particular(lam: torch.Tensor, W, V, q: torch.Tensor, mu: torch.Tensor,
+                     d: torch.Tensor, k0: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+    """Field driven by the scattered-field source inside an eigenmode layer,
+    with nothing incoming (forward amplitude 0 at ``z = 0``, backward 0 at ``d``).
+
+    With ``q = Phi^-1 f = (g+, g-)`` (columns forward-s, forward-p,
+    backward-s, backward-p of :class:`~metarcwa.solver.scattered.SourceTerms`)
+    and ``z~ = k0 z``, ``D = d~ - z~``::
+
+        c+(z~) =  ∫_0^z~ e^{lam (z~ - t)} g+(t) dt
+        c-(z~) = -∫_z~^d~ e^{lam (t - z~)} g-(t) dt
+
+    in closed form with :func:`~metarcwa.solver.scattered.exp_integral`
+    (every exponential bounded). Forward and backward source terms are summed.
+
+    Parameters
+    ----------
+    lam, W, V
+        Modes of the layer (``lam`` ``[*B', 2Nh]``).
+    q : torch.Tensor
+        ``Phi^-1 f``, ``[*B, 4Nh, 4]``.
+    mu : torch.Tensor
+        Forward exponent of the background medium of the layer, ``B``.
+    d : torch.Tensor
+        Layer thickness.
+    k0 : torch.Tensor
+        Free-space wavenumber, broadcastable against ``lam[..., 0]``.
+    z : torch.Tensor
+        Local depths ``[Nz]``.
+
+    Returns
+    -------
+    torch.Tensor
+        ``[*B, Nz, 4Nh, 2]``.
+    """
+    Nh2 = lam.shape[-1]
+    gp, gm = q[..., :Nh2, None, :], q[..., Nh2:, None, :]          # [*B, 2Nh, 1, 4]
+    lt = lam[..., :, None]                                          # [*B', 2Nh, 1]
+    m = mu[..., None, None]                                         # [*B, 1, 1]
+    zt = k0[..., None, None] * z                                    # [N_wl, 1.., 1, Nz]
+    dt = k0[..., None, None] * d
+    D = dt - zt
+    zero = torch.zeros_like(m)
+    cp = (gp[..., :2] * exp_integral(m, lt, zt)[..., None]
+          + gp[..., 2:] * (torch.exp(m * D) * exp_integral(zero, lt + m, zt))[..., None])
+    cm = -(gm[..., :2] * (torch.exp(m * zt) * exp_integral(lt + m, zero, D))[..., None]
+           + gm[..., 2:] * exp_integral(lt, m, D)[..., None])
+    return _mode_to_psi(W, V, cp, cm)
 
 
 def longitudinal(psi: torch.Tensor, Kx, Ky, eps_solve, want_ez: bool = True,
-                 want_hz: bool = True):
+                 want_hz: bool = True, ez_source: torch.Tensor | None = None):
     """Normal components from the tangential field (docs/rcwa_core.md Eqs. 33-34)::
 
         Sz = j [[eps]]^-1 (Ky Ux - Kx Uy),     Uz = j (Ky Sx - Kx Sy)
@@ -191,6 +259,9 @@ def longitudinal(psi: torch.Tensor, Kx, Ky, eps_solve, want_ez: bool = True,
         ``v -> [[eps]]^-1 v`` for ``v`` of shape ``[*B, Nh, M]``.
     want_ez, want_hz : bool
         Which components to compute.
+    ez_source : torch.Tensor, optional
+        Subtracted inside the solve, ``Sz = [[eps]]^-1 (j (Ky Ux - Kx Uy) - ez_source)``
+        (``[[Delta eps]] E_inc,z`` of the scattered-field formulation).
 
     Returns
     -------
@@ -199,20 +270,27 @@ def longitudinal(psi: torch.Tensor, Kx, Ky, eps_solve, want_ez: bool = True,
     """
     Nh = psi.shape[-2] // 4
     sx, sy, ux, uy = (psi[..., i * Nh:(i + 1) * Nh, :] for i in range(4))
-    sz = 1j * eps_solve(apply_vec(Ky, ux) - apply_vec(Kx, uy)) if want_ez else None
+    sz = None
+    if want_ez:
+        v = 1j * (apply_vec(Ky, ux) - apply_vec(Kx, uy))
+        sz = eps_solve(v if ez_source is None else v - ez_source)
     uz = 1j * (apply_vec(Ky, sx) - apply_vec(Kx, sy)) if want_hz else None
     return sz, uz
 
 
-def transfer_slices(op, psi_L: torch.Tensor, psi_R: torch.Tensor, wvl: torch.Tensor):
+def transfer_slices(op, psi_L: torch.Tensor, psi_R: torch.Tensor, wvl: torch.Tensor,
+                    src=None):
     """Tangential fields on the slice boundaries of a matrix-exponential layer.
 
     The layer is the sub-stack of ``n`` identical slices of
     :meth:`TransferOperator.smatrix`, each an S-matrix ``S`` referenced to the
     gap medium. The incoming waves are the gap-medium forward amplitude on the
     left face and backward amplitude on the right face; the slice-boundary
-    amplitudes then follow from the same backward sweep as
-    :func:`gap_amplitudes`, with the prefixes ``S^{⋆j}``.
+    amplitudes then follow from :func:`gap_amplitudes` with the prefixes
+    ``S^{⋆j}``. With a scattered-field source the slices are affine
+    (:func:`~metarcwa.solver.scattered._affine_slice`), slice ``j`` emitting
+    the forward source terms times ``e^{mu k0 j h}`` and the backward ones
+    times ``e^{mu k0 (n - 1 - j) h}``.
 
     Parameters
     ----------
@@ -222,6 +300,8 @@ def transfer_slices(op, psi_L: torch.Tensor, psi_R: torch.Tensor, wvl: torch.Ten
         Tangential fields on the left / right face, ``[*B, 4Nh, ncol]``.
     wvl : torch.Tensor
         Free-space wavelengths, ``[N_wl]``.
+    src : SourceTerms, optional
+        Scattered-field source of the layer.
 
     Returns
     -------
@@ -234,35 +314,40 @@ def transfer_slices(op, psi_L: torch.Tensor, psi_R: torch.Tensor, wvl: torch.Ten
     n = slice_count(op.lam_bound, k0, op.thickness, op.config)
     h = op.thickness / n
     gb = op.gap_background
-    S = transfer_to_smatrix(transfer_matrix(system_matrix(op.P, op.Q), op.Nh, k0, h), gb)
+    if src is None:
+        S = transfer_to_smatrix(transfer_matrix(system_matrix(op.P, op.Q), op.Nh, k0, h), gb)
+        slices = [AffineS(S)] * n
+    else:
+        base = _affine_slice(op, src, k0, h)
+        k0b = k0.reshape(-1, *([1] * (src.lam_bg.ndim - 1)))
+        phi = lambda m: torch.exp(src.lam_bg * k0b * h * m)[..., None, None]
+        emit = lambda e, j: e[..., :2] * phi(j) + e[..., 2:] * phi(n - 1 - j)
+        slices = [AffineS(base.S, emit(base.e_L, j), emit(base.e_R, j)) for j in range(n)]
     b_plus, b_minus = modal_coefficients(gb.W0, gb.V0, psi_L, psi_R)
 
-    prefixes = [None, S]
-    for _ in range(2, n):
-        prefixes.append(prefixes[-1].star(S))
-    f, g = [None] * n, [None] * n
-    right = b_minus                                   # g_{j+1}
-    for j in reversed(range(1, n)):
-        Pj = prefixes[j]
-        r = apply_vec(S.b, right)
-        M = Pj.d @ S.a
-        f[j] = solve_vec(M.eye_like() - M, apply_vec(Pj.c, b_plus) + apply_vec(Pj.d, r))
-        g[j] = apply_vec(S.a, f[j]) + r
-        right = g[j]
-    f[0] = b_plus
-    g[0] = apply_vec(S.a, b_plus) + apply_vec(S.b, right)
+    prefixes = list(itertools.accumulate(slices[:-1], AffineS.star))   # S^{⋆j}, j = 1..n-1
+    f, g = gap_amplitudes(prefixes, slices, b_plus, b_minus)        # boundaries j = 1..n-1
+    first = slices[0]
+    right = g[0] if n > 1 else b_minus
+    f = (b_plus, *f)
+    g = (_add(apply_vec(first.S.a, b_plus) + apply_vec(first.S.b, right), first.e_L), *g)
     psi = [torch.cat(torch.broadcast_tensors(apply_vec(gb.W0, fj + gj), apply_vec(gb.V0, fj - gj)),
                      dim=-2) for fj, gj in zip(f, g)]
     return h, torch.stack(torch.broadcast_tensors(*psi), dim=-3)
 
 
 def transfer_field(op, h: torch.Tensor, psi_slices: torch.Tensor, k0: torch.Tensor,
-                   z: torch.Tensor) -> torch.Tensor:
+                   z: torch.Tensor, src=None) -> torch.Tensor:
     """Tangential field of a matrix-exponential layer at local depths ``z``.
 
     ``psi(z) = expm(A k0 delta) psi(j h)`` with ``j`` the slice holding ``z``
     and ``delta = z - j h <= h`` (bounded by the slicing exponent budget).
-    One ``expm`` per distinct offset ``delta``.
+    With a source, the exponential of the augmented system
+    ``[[A, f], [0, Gamma]]`` (as in
+    :func:`~metarcwa.solver.scattered._affine_slice`) also gives the field
+    the source drives inside the slice; its forward / backward columns are
+    scaled by ``e^{mu k0 j h}`` / ``e^{mu k0 (d - j h)}``. One exponential
+    per distinct offset ``delta``.
 
     Parameters
     ----------
@@ -276,6 +361,8 @@ def transfer_field(op, h: torch.Tensor, psi_slices: torch.Tensor, k0: torch.Tens
         Free-space wavenumber, broadcastable against the batch dims of ``A``.
     z : torch.Tensor
         Local depths ``[Nz]`` in ``[0, d]``.
+    src : SourceTerms, optional
+        Scattered-field source of the layer.
 
     Returns
     -------
@@ -291,13 +378,32 @@ def transfer_field(op, h: torch.Tensor, psi_slices: torch.Tensor, k0: torch.Tens
     rep = torch.zeros(len(uniq), dtype=torch.long, device=z.device)
     rep[inv] = torch.arange(len(z), device=z.device)
     A = system_matrix(op.P, op.Q).to_dense(op.Nh)                  # [*B', 4Nh, 4Nh]
+    n4 = A.shape[-1]
     kd = k0[..., None] * delta[rep]                                 # [*B', U]
-    E = torch.linalg.matrix_exp(A[..., None, :, :] * kd[..., None, None])   # [*B', U, 4Nh, 4Nh]
+    if src is not None:
+        mu = src.lam_bg
+        batch = torch.broadcast_shapes(A.shape[:-2], src.f.shape[:-2], mu.shape)
+        aug = torch.zeros(*batch, n4 + 4, n4 + 4, dtype=A.dtype, device=A.device)
+        aug[..., :n4, :n4] = A
+        aug[..., :n4, n4:] = src.f.to(A.dtype)
+        aug[..., n4:, n4:] = torch.diag_embed(torch.stack([mu, mu, -mu, -mu], dim=-1).to(A.dtype))
+        A = aug
+    E = torch.linalg.matrix_exp(A[..., None, :, :] * kd[..., None, None])   # [*B', U, ., .]
     psi_j = psi_slices[..., j, :, :].to(E.dtype)                   # [*B, Nz, 4Nh, ncol]
+    if src is not None:
+        k0b = k0.reshape(k0.shape + (1,) * (mu.ndim - k0.ndim))
+        fwd = torch.exp(mu[..., None] * k0b[..., None] * (j * h))   # [*B, Nz]
+        bwd = torch.exp(mu[..., None] * k0b[..., None] * (op.thickness - j * h))
     pieces, order = [], []
     for u in range(len(uniq)):
         idx = (inv == u).nonzero(as_tuple=True)[0]
-        pieces.append(E[..., u:u + 1, :, :] @ psi_j[..., idx, :, :])
+        Eu = E[..., u:u + 1, :, :]
+        piece = Eu[..., :n4, :n4] @ psi_j[..., idx, :, :]
+        if src is not None:
+            p = Eu[..., :n4, n4:]                                   # [*B, 1, 4Nh, 4]
+            piece = piece + (p[..., :2] * fwd[..., idx, None, None]
+                             + p[..., 2:] * bwd[..., idx, None, None])
+        pieces.append(piece)
         order.append(idx)
     out = torch.cat(pieces, dim=-3)
     return out[..., torch.argsort(torch.cat(order)), :, :]
