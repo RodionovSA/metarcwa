@@ -17,9 +17,10 @@ cheap: pure Redheffer star-product composition of the precomputed
 TVF, convolution, or eigendecomposition work. :func:`run` keeps only the
 reflection (``S11``) and transmission (``S21``) blocks a single-side (left)
 excitation needs, in a :class:`ModalSolution` that also retains the
-:class:`PreparedStack`, so downstream observables (and, eventually, field
-reconstruction via :class:`FieldSolution`) can reach every layer's modes
-without re-solving.
+:class:`PreparedStack`, so downstream observables can reach every layer's
+modes without re-solving. ``run(prepared, fields=True)`` also keeps the
+partial S-matrices of the composition and solves for the mode amplitudes
+inside the stack (:class:`FieldSolution`, :mod:`metarcwa.solver.fields`).
 
 With a lateral PML and ``Config.pml_formulation == "scattered"`` (the PML
 default, ``docs/PML.md``) :func:`run` additionally solves the one-harmonic
@@ -67,8 +68,10 @@ from metarcwa.solver.harmonics import compute_kxy, harmonic_index_map
 from metarcwa.solver.pml import stretched_k
 from metarcwa.solver.blockmatrix import Block2x2, Entry
 from metarcwa.solver.background import BackgroundField, solve_background
-from metarcwa.solver.smatrix import AffineS
+from metarcwa.solver.smatrix import AffineS, _add
+from metarcwa.solver.blockmatrix import apply_vec
 from metarcwa.solver import scattered
+from metarcwa.solver import fields as field_amps
 
 
 def build_layersolver(model_spec: ModelSpec, config: Config) -> LayerSolver:
@@ -312,8 +315,9 @@ class ModalSolution:
     (:class:`Source` carries no polarization). Reflection/transmission
     efficiencies are obtained downstream by applying a specific excitation to
     ``S11``/``S21``; full internal fields require the heavier
-    :class:`FieldSolution` (which re-sweeps the stack from ``prepared`` and so
-    does **not** rely on the dropped blocks).
+    :class:`FieldSolution` (``run(prepared, fields=True)``, which keeps the
+    partial S-matrices of the composition and does **not** rely on the
+    dropped blocks).
 
     Attributes
     ----------
@@ -347,42 +351,44 @@ class ModalSolution:
 
 @dataclass(frozen=True)
 class FieldSolution:
-    """On-demand output for internal-field reconstruction (planned).
+    """Output of ``run(prepared, fields=True)``: what full fields are built from.
 
-    Produced by the field pipeline for a *specific* excitation, and a strict
-    superset of :class:`ModalSolution`'s capabilities: it embeds the
-    :class:`ModalSolution` (so reflection/transmission stay available) and
-    adds the per-element modal amplitudes needed to evaluate E/H fields
-    anywhere in the stack. The mode matrices themselves (``W``/``V``/``lam``)
-    are **not** duplicated here — they are reached through
-    ``modal.prepared.ops`` — so this object's own payload is only the
-    amplitudes and the excitation they were built from.
+    Holds the :class:`ModalSolution` (so reflection/transmission stay
+    available) plus the mode amplitudes in every vacuum gap between stack
+    elements (:mod:`metarcwa.solver.fields`). The mode matrices are reached
+    through ``modal.prepared.ops``; nothing here depends on the evaluation
+    point, so fields at any ``z`` are produced from it on demand
+    (:class:`~metarcwa.observables.fields.FieldObservables`).
 
-    .. note::
-        Not yet produced: ``Solver.run(fields=True)`` currently raises
-        :class:`NotImplementedError`. This documents the intended shape.
+    The last axis of every amplitude is the excitation: column ``0`` a unit
+    s-polarized incident wave, column ``1`` a unit p-polarized one. Under the
+    PML scattered-field formulation the amplitudes are those of the
+    scattered field (``modal.background`` holds the incident one).
 
     Attributes
     ----------
     modal : ModalSolution
-        The embedded excitation-independent solution (S-matrix + prepared
-        handle). Keeps R/T available and carries the modes used to expand the
-        amplitudes into real-space fields.
-    amplitudes
-        Per-element forward/backward modal coefficients ``(c⁺, c⁻)``, aligned
-        index-for-index with ``modal.prepared.ops`` — obtained by
-        back-substituting the excitation through the stack's cut-plane partial
-        S-matrices. (Type TBD; placeholder ``...`` annotation for now.)
-    excitation
-        The incident amplitude vector ``c_inc`` (the excitation mapped into
-        the incidence-medium modes) this reconstruction was built from.
-        (Type TBD; placeholder ``...`` annotation for now.)
+        The S-matrix solution and prepared-stack handle.
+    a_plus, a_minus : tuple of torch.Tensor
+        Forward / backward vacuum amplitudes in gap ``k`` (between
+        ``ops[k]`` and ``ops[k + 1]``, ``k = 0..L``), shape ``[*B, 2Nh, 2]``.
+    excitation : torch.Tensor
+        Incident amplitudes in the incidence-medium mode basis,
+        ``[*B, 2Nh, 2]``.
+    reflected, transmitted : torch.Tensor
+        Outgoing amplitudes in the incidence / transmission medium mode
+        bases (backward / forward waves at the respective interface),
+        ``[*B, 2Nh, 2]``.
     """
     modal: ModalSolution
-    amplitudes: ...             # per-layer (c⁺, c⁻)
-    excitation: ...             # the c_inc it was built from
+    a_plus: tuple
+    a_minus: tuple
+    excitation: torch.Tensor
+    reflected: torch.Tensor
+    transmitted: torch.Tensor
 
-def run(prepared: PreparedStack, fields: bool = False) -> ModalSolution:
+
+def run(prepared: PreparedStack, fields: bool = False) -> ModalSolution | FieldSolution:
     """Compute the full-stack scattering solution from a prepared snapshot.
 
     Assembles the S-matrix by star-multiplying the incidence boundary,
@@ -402,18 +408,30 @@ def run(prepared: PreparedStack, fields: bool = False) -> ModalSolution:
     prepared : PreparedStack
         Result of :func:`prepare` or :func:`reprepare`.
     fields : bool, default False
-        If ``True``, also return the per-element and prefix S-matrices
-        (:class:`StackSweep`) the composition built.
+        If ``True``, also solve for the mode amplitudes in every gap of the
+        stack and return a :class:`FieldSolution`.
 
     Returns
     -------
-    solution : ModalSolution
-        The reflection/transmission blocks (``solution.S11``/``solution.S21``)
-        bundled with the :class:`PreparedStack` handle
-        (``solution.prepared``) they were computed from.
-    sweep : StackSweep
-        Only when ``fields=True``: returned as ``(solution, sweep)``.
+    ModalSolution or FieldSolution
+        The reflection/transmission blocks (``S11``/``S21``) bundled with
+        the :class:`PreparedStack` handle they were computed from; wrapped
+        in a :class:`FieldSolution` with the gap amplitudes when
+        ``fields=True``.
     """
+    sol, sweep = _compose(prepared, keep=fields)
+    if not fields:
+        return sol
+    c_inc = field_amps.incident_amplitudes(prepared, sol.background is not None)
+    a_plus, a_minus = field_amps.gap_amplitudes(sweep, c_inc)
+    reflected = _add(apply_vec(sol.S11, c_inc), sol.e_L)
+    transmitted = _add(apply_vec(sol.S21, c_inc), sol.e_R)
+    return FieldSolution(sol, a_plus, a_minus, c_inc, reflected, transmitted)
+
+
+def _compose(prepared: PreparedStack, keep: bool):
+    """Star-compose the stack; with ``keep`` also return the
+    :class:`StackSweep` (``None`` otherwise)."""
     ls = prepared.layersolver
     ops = prepared.ops
     spec = prepared.model_spec
@@ -438,7 +456,7 @@ def run(prepared: PreparedStack, fields: bool = False) -> ModalSolution:
     prefixes = [acc]
     for el in elements[1:]:
         acc = acc.star(el)
-        if fields:
+        if keep:
             prefixes.append(acc)
 
     if bg is None:
@@ -453,8 +471,8 @@ def run(prepared: PreparedStack, fields: bool = False) -> ModalSolution:
             e_R = zeros if e_R is None else e_R
         sol = ModalSolution(S11=acc.S.a, S21=acc.S.c, prepared=prepared,
                             e_L=e_L, e_R=e_R, background=bg)
-    if not fields:
-        return sol
+    if not keep:
+        return sol, None
     # Keep only what the field sweep reads: S11/S12 + e_L of every element,
     # S21/S22 + e_R of every prefix.
     sweep = StackSweep(
@@ -468,7 +486,7 @@ def run(prepared: PreparedStack, fields: bool = False) -> ModalSolution:
 
 @dataclass(frozen=True)
 class StackSweep:
-    """Per-element and prefix S-matrices retained by ``run(fields=True)``.
+    """Per-element and prefix S-matrices retained by :func:`_compose`.
 
     Attributes
     ----------
@@ -587,23 +605,15 @@ class Solver:
             If ``False``, return only the excitation-independent
             :class:`ModalSolution` (S-matrix + prepared handle) — sufficient
             for reflection/transmission observables. If ``True``, also
-            reconstruct the internal modal amplitudes and return a
-            :class:`FieldSolution` for near-field / absorption observables.
-            **Not implemented yet — raises** :class:`NotImplementedError`.
+            solve for the mode amplitudes inside the stack and return a
+            :class:`FieldSolution` (internal fields).
 
         Returns
         -------
         ModalSolution or FieldSolution
             :class:`ModalSolution` when ``fields=False``;
-            :class:`FieldSolution` when ``fields=True`` (once implemented).
-
-        Raises
-        ------
-        NotImplementedError
-            If ``fields=True`` — field reconstruction is not built yet.
+            :class:`FieldSolution` when ``fields=True``.
         """
-        if fields:
-            raise NotImplementedError("Fields computation is not implemented yet.")
-        return run(self._prepared)
+        return run(self._prepared, fields=fields)
 
     

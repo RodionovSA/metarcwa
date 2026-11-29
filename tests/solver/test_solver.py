@@ -235,11 +235,15 @@ class TestSolverRun:
         sol = solver.run()
         assert _dense_block(sol.S11, Nh).abs().max().item() > 1e-6
 
-    def test_run_fields_not_implemented(self, device):
-        """Solver.run(fields=True) is not built yet — must raise."""
+    def test_run_fields_returns_field_solution(self, device):
+        """Solver.run(fields=True) wraps the same S-matrix in a FieldSolution."""
+        from metarcwa.solver.base import FieldSolution
         solver = Solver(_make_model(device), Config(m=1, n=1))
-        with pytest.raises(NotImplementedError):
-            solver.run(fields=True)
+        fs = solver.run(fields=True)
+        assert isinstance(fs, FieldSolution)
+        Nh = _nh(solver)
+        assert torch.equal(_dense_block(fs.modal.S11, Nh), _dense_block(solver.run().S11, Nh))
+        assert len(fs.a_plus) == len(solver._ops) - 1
 
 
 # ---------------------------------------------------------------------------
