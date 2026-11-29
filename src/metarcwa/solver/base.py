@@ -382,7 +382,7 @@ class FieldSolution:
     amplitudes: ...             # per-layer (c⁺, c⁻)
     excitation: ...             # the c_inc it was built from
 
-def run(prepared: PreparedStack) -> ModalSolution:
+def run(prepared: PreparedStack, fields: bool = False) -> ModalSolution:
     """Compute the full-stack scattering solution from a prepared snapshot.
 
     Assembles the S-matrix by star-multiplying the incidence boundary,
@@ -394,73 +394,93 @@ def run(prepared: PreparedStack) -> ModalSolution:
     left-side excitation and are left to be garbage-collected.
 
     Under the PML scattered-field formulation the composition also carries
-    the layers' source vectors (:func:`_run_scattered`) and the solution
-    holds ``e_L``, ``e_R`` and ``background`` as well.
+    the layers' source vectors and the solution holds ``e_L``, ``e_R`` and
+    ``background`` as well.
 
     Parameters
     ----------
     prepared : PreparedStack
         Result of :func:`prepare` or :func:`reprepare`.
+    fields : bool, default False
+        If ``True``, also return the per-element and prefix S-matrices
+        (:class:`StackSweep`) the composition built.
 
     Returns
     -------
     solution : ModalSolution
         The reflection/transmission blocks (``solution.S11``/``solution.S21``)
         bundled with the :class:`PreparedStack` handle
-        (``solution.prepared``) they were computed from, so downstream
-        observables and field reconstruction can reach the per-layer modes
-        without re-solving.
+        (``solution.prepared``) they were computed from.
+    sweep : StackSweep
+        Only when ``fields=True``: returned as ``(solution, sweep)``.
     """
     ls = prepared.layersolver
     ops = prepared.ops
     spec = prepared.model_spec
+    bg = None
     if _scattered(spec, ls.config):
-        return _run_scattered(prepared)
-    S = ls.smatrix(ops[0], left=True)
-    for op in ops[1:-1]:
-        S = S.star(ls.smatrix(op))
-    S = S.star(ls.smatrix(ops[-1], left=False))
-    # Keep only the first column (a=S11 reflection, c=S21 transmission); the
-    # b=S12 / d=S22 blocks act only on right-side input and are dropped.
-    return ModalSolution(S11=S.a, S21=S.c, prepared=prepared)
+        # Thicknesses from the operators: they are what the layer S-matrices use.
+        bg = solve_background(spec, ls.config.grazing_eps_reg,
+                              thicknesses=[op.thickness for op in ops[1:-1]])
 
-
-def _run_scattered(prepared: PreparedStack) -> ModalSolution:
-    """:func:`run` under the PML scattered-field formulation.
-
-    Solves the background stack (incident field), builds every patterned
-    layer's source vectors and composes the affine S-matrices with the
-    extended star product (``docs/PML.md`` "S-matrices with sources"). All
-    of it depends on the source only, so it lives here and not in
-    :func:`prepare`.
-    """
-    ls = prepared.layersolver
-    ops = prepared.ops
-    spec = prepared.model_spec
-    cfg = ls.config
-    # Thicknesses from the operators: they are what the layer S-matrices use.
-    bg = solve_background(spec, cfg.grazing_eps_reg,
-                          thicknesses=[op.thickness for op in ops[1:-1]])
-
-    acc = AffineS(ls.smatrix(ops[0], left=True))
+    elements = [AffineS(ls.smatrix(ops[0], left=True))]
     for i, op in enumerate(ops[1:-1], start=1):
-        if getattr(op, "source", None) is not None:      # patterned layer
+        if bg is not None and getattr(op, "source", None) is not None:   # patterned layer
             src = scattered.layer_source(
                 op.source, i, bg, ls.Kx, ls.Ky, spec.pml, spec.a1, spec.a2,
                 ls.m_flat, ls.n_flat)
-            acc = acc.star(scattered.layer_affine(op, ls.background, src))
+            elements.append(scattered.layer_affine(op, ls.background, src))
         else:
-            acc = acc.star(AffineS(ls.smatrix(op)))
-    acc = acc.star(AffineS(ls.smatrix(ops[-1], left=False)))
-    # No patterned layer -> no source: the scattered field is zero, not absent.
-    e_L, e_R = acc.e_L, acc.e_R
-    if e_L is None or e_R is None:
-        zeros = torch.zeros(*bg.kx0.shape, 2 * ls.m_flat.shape[0], 2,
-                            dtype=bg.c_plus[0].dtype, device=bg.kx0.device)
-        e_L = zeros if e_L is None else e_L
-        e_R = zeros if e_R is None else e_R
-    return ModalSolution(S11=acc.S.a, S21=acc.S.c, prepared=prepared,
-                         e_L=e_L, e_R=e_R, background=bg)
+            elements.append(AffineS(ls.smatrix(op)))
+    elements.append(AffineS(ls.smatrix(ops[-1], left=False)))
+
+    acc = elements[0]
+    prefixes = [acc]
+    for el in elements[1:]:
+        acc = acc.star(el)
+        if fields:
+            prefixes.append(acc)
+
+    if bg is None:
+        sol = ModalSolution(S11=acc.S.a, S21=acc.S.c, prepared=prepared)
+    else:
+        # No patterned layer -> no source: the scattered field is zero, not absent.
+        e_L, e_R = acc.e_L, acc.e_R
+        if e_L is None or e_R is None:
+            zeros = torch.zeros(*bg.kx0.shape, 2 * ls.m_flat.shape[0], 2,
+                                dtype=bg.c_plus[0].dtype, device=bg.kx0.device)
+            e_L = zeros if e_L is None else e_L
+            e_R = zeros if e_R is None else e_R
+        sol = ModalSolution(S11=acc.S.a, S21=acc.S.c, prepared=prepared,
+                            e_L=e_L, e_R=e_R, background=bg)
+    if not fields:
+        return sol
+    # Keep only what the field sweep reads: S11/S12 + e_L of every element,
+    # S21/S22 + e_R of every prefix.
+    sweep = StackSweep(
+        elements=tuple(AffineS(Block2x2(e.S.a, e.S.b, None, None), e.e_L, None)
+                       for e in elements),
+        prefixes=tuple(AffineS(Block2x2(None, None, p.S.c, p.S.d), None, p.e_R)
+                       for p in prefixes[:-1]),
+    )
+    return sol, sweep
+
+
+@dataclass(frozen=True)
+class StackSweep:
+    """Per-element and prefix S-matrices retained by ``run(fields=True)``.
+
+    Attributes
+    ----------
+    elements : tuple of AffineS
+        S-matrix of every element ``E_k`` (``k`` indexes ``prepared.ops``),
+        holding only ``S11``/``S12`` (``.S.a``/``.S.b``) and ``e_L``.
+    prefixes : tuple of AffineS
+        ``E_0 ⋆ … ⋆ E_k`` for ``k = 0..L`` (``L`` finite layers), holding
+        only ``S21``/``S22`` (``.S.c``/``.S.d``) and ``e_R``.
+    """
+    elements: tuple
+    prefixes: tuple
 
 class Solver:
     """Top-level RCWA solver — thin convenience wrapper over the functional
