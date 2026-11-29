@@ -171,3 +171,32 @@ def modal_field(lam: torch.Tensor, W, V, b_plus: torch.Tensor, b_minus: torch.Te
     psi = torch.cat(torch.broadcast_tensors(s, u), dim=-2)          # [*B, 4Nh, Nz*ncol]
     psi = psi.reshape(*psi.shape[:-1], shape[-2], shape[-1])
     return psi.movedim(-3, -2)
+
+
+def longitudinal(psi: torch.Tensor, Kx, Ky, eps_solve, want_ez: bool = True,
+                 want_hz: bool = True):
+    """Normal components from the tangential field (docs/rcwa_core.md Eqs. 33-34)::
+
+        Sz = j [[eps]]^-1 (Ky Ux - Kx Uy),     Uz = j (Ky Sx - Kx Sy)
+
+    Parameters
+    ----------
+    psi : torch.Tensor
+        ``(Sx, Sy, Ux, Uy)`` harmonics, ``[*B, 4Nh, M]``.
+    Kx, Ky : Block
+        Wavevector operators (k0-normalized; stretched under a PML).
+    eps_solve : callable
+        ``v -> [[eps]]^-1 v`` for ``v`` of shape ``[*B, Nh, M]``.
+    want_ez, want_hz : bool
+        Which components to compute.
+
+    Returns
+    -------
+    sz, uz : torch.Tensor or None
+        ``[*B, Nh, M]`` each (``None`` when not requested).
+    """
+    Nh = psi.shape[-2] // 4
+    sx, sy, ux, uy = (psi[..., i * Nh:(i + 1) * Nh, :] for i in range(4))
+    sz = 1j * eps_solve(apply_vec(Ky, ux) - apply_vec(Kx, uy)) if want_ez else None
+    uz = 1j * (apply_vec(Ky, sx) - apply_vec(Kx, sy)) if want_hz else None
+    return sz, uz

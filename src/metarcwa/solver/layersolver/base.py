@@ -356,17 +356,11 @@ class LayerSolver:
         """
         medium_solid = layer.medium_solid
         medium_void  = layer.medium_void
-        # shape_fn output is built fresh at spec() time, so Model.to() can't
-        # cast it — align with the solver's dtype/device here (no-op if equal).
-        pattern      = layer.pattern.to(dtype=self.config.dtype, device=self.kx.device)
 
         if isinstance(medium_solid, IsotropicMediumSpec) and \
                 isinstance(medium_void, IsotropicMediumSpec):
-            eps_solid = medium_solid.eps   # [*B] (B may be empty, i.e. 0-dim)
-            eps_void  = medium_void.eps    # [*B]
-            eps_grid  = (eps_solid[..., None, None] * pattern
-                         + (1 - pattern) * eps_void[..., None, None])
-            eps_grid  = _regularize_eps(eps_grid, self.config.grazing_eps_reg)
+            eps_void = medium_void.eps     # [*B]
+            eps_grid, pattern = self.eps_grid(layer)
 
             if self.tvf is not None:
                 # TVF is geometry-only (detached, sign/scale-invariant in the A-blocks):
@@ -461,6 +455,31 @@ class LayerSolver:
                 f"Patterned solver not implemented for "
                 f"({type(medium_solid)}, {type(medium_void)})"
             )
+
+    def eps_grid(self, layer: PatternedLayer) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Regularized permittivity grid of an isotropic patterned layer.
+
+        Returns
+        -------
+        eps_grid : torch.Tensor
+            ``eps_solid * pattern + eps_void * (1 - pattern)`` with
+            ``Config.grazing_eps_reg`` applied, ``[*B, Ny, Nx]``.
+        pattern : torch.Tensor
+            The pattern cast to ``config.dtype`` and the solver device.
+        """
+        medium_solid, medium_void = layer.medium_solid, layer.medium_void
+        if not (isinstance(medium_solid, IsotropicMediumSpec)
+                and isinstance(medium_void, IsotropicMediumSpec)):
+            raise NotImplementedError(
+                f"Patterned solver not implemented for "
+                f"({type(medium_solid)}, {type(medium_void)})"
+            )
+        # shape_fn output is built fresh at spec() time, so Model.to() can't
+        # cast it — align with the solver's dtype/device here (no-op if equal).
+        pattern = layer.pattern.to(dtype=self.config.dtype, device=self.kx.device)
+        eps_grid = (medium_solid.eps[..., None, None] * pattern
+                    + (1 - pattern) * medium_void.eps[..., None, None])
+        return _regularize_eps(eps_grid, self.config.grazing_eps_reg), pattern
 
     def _medium(self, medium: MediumSpec) -> LayerOperator:
         """Solve the modes of a semi-infinite medium.

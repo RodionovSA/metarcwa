@@ -1,5 +1,5 @@
 # tests/fields/test_interior.py
-# FieldObservables.tangential: fields inside eigenmode elements.
+# FieldObservables.fourier: fields inside eigenmode elements.
 
 import math
 
@@ -57,7 +57,7 @@ def test_homogeneous_stack_matches_tmm(eps, d, theta):
                     make_config(m=0, n=0, nx=8, ny=8))
     fo = FieldObservables(solver.run(fields=True))
     z = torch.linspace(-0.4, sum(d) + 0.4, 97, dtype=DT)
-    Ey = fo.tangential(z)[0, 0, 0, :, 1, 0, 0]                      # Sy, harmonic 0, s
+    Ey = fo.fourier(z, "Ey")[0, 0, 0, :, 0, 0, 0]                   # harmonic 0, s
     kx = math.sqrt(eps[0].real if isinstance(eps[0], complex) else eps[0]) * math.sin(theta)
     # grazing_eps_reg (1e-8) bounds the agreement.
     assert_close(Ey, _tmm_te(eps, d, kx, wvl, z), rtol=1e-6, atol=1e-6)
@@ -85,9 +85,9 @@ def test_batched_z_equals_single_z():
     solver = Solver(make_model(), make_config(modesolver="eig"))
     fo = FieldObservables(solver.run(fields=True))
     z = torch.tensor([0.45, -0.1, 0.05, 0.6, 0.25], dtype=DT)
-    full = fo.tangential(z)
+    full = fo.fourier(z)
     for i, zi in enumerate(z):
-        assert_close(full[..., i:i + 1, :, :, :], fo.tangential(zi[None]))
+        assert_close(full[..., i:i + 1, :, :, :], fo.fourier(zi[None]))
 
 
 def test_thick_evanescent_layer_is_finite():
@@ -98,6 +98,6 @@ def test_thick_evanescent_layer_is_finite():
     solver = Solver(model, make_config(modesolver="eig", m=10))
     fo = FieldObservables(solver.run(fields=True))
     z = torch.linspace(-1.0, 6.5, 200, dtype=DT)
-    psi = fo.tangential(z)
+    psi = fo.fourier(z)
     assert torch.isfinite(psi).all()
     assert psi.abs().max() < 50
