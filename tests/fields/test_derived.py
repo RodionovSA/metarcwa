@@ -97,7 +97,7 @@ def test_gradient_of_point_intensity(modesolver):
         thick = nn.Parameter(torch.tensor(t, dtype=DT))
         model = _soft_ridge_model(width, thick)
         fo = FieldObservables(Solver(model, make_config(modesolver=modesolver, m=4)).run(fields=True))
-        E = fo.field_points([0.13], [0.0], [0.17], components="E", excitation=[1.0, 0.0])
+        E = fo.field_points([8], [0], [0.17], components="E", excitation=[1.0, 0.0])
         v = (E.abs() ** 2).sum()
         if grad:
             v.backward()

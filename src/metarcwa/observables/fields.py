@@ -11,9 +11,9 @@ Coordinates: ``z = 0`` is the interface between the incidence half-space and
 the first layer; the layers follow in order, so layer ``i`` (``ops`` index
 ``i``) spans ``[z_{i-1}, z_i]`` with ``z_i`` the cumulative thickness
 (:attr:`FieldObservables.interfaces`). ``z < 0`` is the incidence half-space,
-``z >= z_L`` the transmission half-space. In-plane, pixel ``(j, i)`` of a
-grid with ``(ny, nx)`` pixels sits at ``r = (i / nx) a1 + (j / ny) a2``, the
-convention of the pattern grid.
+``z >= z_L`` the transmission half-space. In-plane, every real-space result
+is on the pattern grid ``(Config.ny, Config.nx)``: pixel ``(j, i)`` sits at
+``r = (i / nx) a1 + (j / ny) a2``. Cuts and points are given by grid indices.
 
 Components are ``Ex, Ey, Ez, Hx, Hy, Hz`` where ``H`` is the normalized
 magnetic field ``U`` (``H_SI = j sqrt(eps0/mu0) U``). The last axis of every
@@ -32,8 +32,12 @@ Everything that does not depend on ``z`` (an element's mode amplitudes, the
 factorized ``[[eps]]`` of a patterned layer) is computed the first time the
 element is evaluated and cached; the ``z``-dependent part is evaluated for
 all requested depths of an element in one batched call. Real space uses
-``ifft2`` for full ``xy`` planes and a direct sum over harmonics for cuts and
-points, so no full grid is built for a cut.
+``ifft2`` for full ``xy`` planes and a direct sum over harmonics for grid rows,
+columns and pixels, so no full plane is built for a cut.
+
+``reconstruct="continuous"`` rebuilds ``Ex``, ``Ey`` in layers with a TVF
+factorization from ``E_T`` and ``D_N``, the parts continuous across material
+edges, instead of summing the Fourier series of the discontinuous normal ``E``.
 """
 
 from __future__ import annotations
@@ -49,15 +53,16 @@ from metarcwa.solver.base import FieldSolution
 from metarcwa.solver.blockmatrix import apply_vec
 from metarcwa.solver.convolution import convolution_matrix
 from metarcwa.solver import scattered
-from metarcwa.solver.fields import (longitudinal, modal_coefficients, modal_field,
-                                    modal_particular, specular_index, transfer_field,
-                                    transfer_slices)
+from metarcwa.solver.fields import (continuous_parts, longitudinal, modal_coefficients,
+                                    modal_field, modal_particular, normal_projector,
+                                    specular_index, transfer_field, transfer_slices)
 from metarcwa.solver.layersolver._modes import _regularize_eps
 from metarcwa.solver.layersolver.matexpsolver import TransferOperator
 from metarcwa.solver.layersolver.operator import ModalOperator
 
 COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
 _WHICH = ("total", "scattered", "background")
+_RECONSTRUCT = ("fourier", "continuous")
 _GROUPS = {"all": COMPONENTS, "E": COMPONENTS[:3], "H": COMPONENTS[3:],
            "tangential": ("Ex", "Ey", "Hx", "Hy")}
 #: Row of each tangential component in psi = (Sx, Sy, Ux, Uy).
@@ -92,6 +97,7 @@ class FieldObservables(Observables):
         self.fields = fields
         self._coeffs: dict[int, tuple] = {}
         self._eps: dict[int, object] = {}
+        self._fact: dict[int, tuple | None] = {}
 
     # -- geometry -------------------------------------------------------------
 
@@ -169,43 +175,64 @@ class FieldObservables(Observables):
             psi = psi + modal_particular(op.lam, op.W, op.V, q, src.lam_bg, op.thickness, k0, z)
         return psi
 
+    def _lu_solver(self, conv: torch.Tensor):
+        """``v -> conv^-1 v`` for a ``[*E, Nh, Nh]`` matrix, ``v`` ``[*B, Nh, M]``."""
+        # Batch dims are added before factorizing: lu_solve gives wrong
+        # results on reshaped LU factors (column-major strides).
+        lead = len(self._batch)
+        conv = conv.reshape(*conv.shape[:-2], *([1] * (lead - (conv.ndim - 2))), *conv.shape[-2:])
+        LU, piv = torch.linalg.lu_factor(conv)
+
+        def solve(v):
+            batch = torch.broadcast_shapes(LU.shape[:-2], v.shape[:-2])
+            return torch.linalg.lu_solve(LU.expand(*batch, *LU.shape[-2:]),
+                                         piv.expand(*batch, piv.shape[-1]),
+                                         v.expand(*batch, *v.shape[-2:]).to(LU.dtype))
+        return solve
+
+    def _element_spec(self, k: int):
+        spec = self.modal.prepared.model_spec
+        if k == 0:
+            return spec.incidence
+        return spec.transmission if k == len(self.modal.prepared.ops) - 1 else spec.layers[k - 1]
+
     def _eps_solve(self, k: int):
         """``v -> [[eps]]^-1 v`` of element ``k`` (factorization cached)."""
         if k in self._eps:
             return self._eps[k]
-        prepared = self.modal.prepared
-        ls, spec, ops = prepared.layersolver, prepared.model_spec, prepared.ops
-        reg = ls.config.grazing_eps_reg
-        if k == 0 or k == len(ops) - 1:
-            element = spec.incidence if k == 0 else spec.transmission
-        else:
-            element = spec.layers[k - 1]
+        ls = self.modal.prepared.layersolver
+        element = self._element_spec(k)
         if isinstance(element, PatternedLayer):
-            source = getattr(ops[k], "source", None)
+            source = getattr(self.modal.prepared.ops[k], "source", None)
             if source is not None:
                 conv = source.eps_conv.data
             else:
-                eps_grid = to_complex(ls.eps_grid(element)[0])
-                conv = convolution_matrix(eps_grid, ls.m_flat, ls.n_flat)
-            # Batch dims are added before factorizing: lu_solve gives wrong
-            # results on reshaped LU factors (column-major strides).
-            lead = len(self._batch)
-            conv = conv.reshape(*conv.shape[:-2], *([1] * (lead - (conv.ndim - 2))), *conv.shape[-2:])
-            LU, piv = torch.linalg.lu_factor(conv)
-
-            def solve(v):
-                batch = torch.broadcast_shapes(LU.shape[:-2], v.shape[:-2])
-                return torch.linalg.lu_solve(LU.expand(*batch, *LU.shape[-2:]),
-                                             piv.expand(*batch, piv.shape[-1]),
-                                             v.expand(*batch, *v.shape[-2:]).to(LU.dtype))
+                conv = convolution_matrix(to_complex(ls.eps_grid(element)[0]), ls.m_flat, ls.n_flat)
+            solve = self._lu_solver(conv)
         else:
-            medium = getattr(element, "medium", element)
-            eps = _regularize_eps(medium.eps, reg)
+            eps = _regularize_eps(getattr(element, "medium", element).eps, ls.config.grazing_eps_reg)
 
             def solve(v):
                 return v / eps.reshape(eps.shape + (1,) * (v.ndim - eps.ndim))
         self._eps[k] = solve
         return solve
+
+    def _factorization(self, k: int):
+        """``(projector, [[1/eps]]^-1 solve, eps grid [*B', ny, nx])`` of a layer
+        with a TVF factorization (cached), ``None`` for any other element."""
+        if k in self._fact:
+            return self._fact[k]
+        tvf = getattr(self.modal.prepared.ops[k], "tvf_fields", None)
+        out = None
+        if tvf is not None:
+            ls = self.modal.prepared.layersolver
+            eps = to_complex(ls.eps_grid(self._element_spec(k))[0])   # [*E, ny, nx]
+            lead = len(self._batch)
+            eps = eps.reshape(*eps.shape[:-2], *([1] * (lead - (eps.ndim - 2))), *eps.shape[-2:])
+            inv = convolution_matrix(1.0 / eps, ls.m_flat, ls.n_flat)
+            out = (normal_projector(tvf, ls.m_flat, ls.n_flat), self._lu_solver(inv), eps)
+        self._fact[k] = out
+        return out
 
     def _element_fields(self, k: int, z: torch.Tensor, comps: tuple[str, ...]) -> torch.Tensor:
         """Harmonics of ``comps`` in element ``k`` at local ``z``, ``[*B, Nz, C, Nh, 2]``
@@ -255,7 +282,7 @@ class FieldObservables(Observables):
             raise ValueError(f"which={which!r} needs the PML scattered-field formulation")
 
     def _by_element(self, z, fn, dim: int) -> torch.Tensor:
-        """Evaluate ``fn(k, z_local)`` per element and reassemble in ``z`` order
+        """Evaluate ``fn(k, z_local, idx)`` (``idx``: positions in ``z``) per element and reassemble in ``z`` order
         along the depth axis ``dim``."""
         bounds = self.interfaces
         z = torch.as_tensor(z, dtype=bounds.dtype, device=bounds.device).reshape(-1)
@@ -264,14 +291,14 @@ class FieldObservables(Observables):
         pieces, order = [], []
         for k in torch.unique(elem).tolist():
             idx = (elem == k).nonzero(as_tuple=True)[0]
-            pieces.append(fn(k, z[idx] - starts[k]))
+            pieces.append(fn(k, z[idx] - starts[k], idx))
             order.append(idx)
         out = torch.cat(pieces, dim=dim)
         return out.index_select(dim % out.ndim, torch.argsort(torch.cat(order)))
 
     def _background(self, z, comps) -> torch.Tensor:
         """Background field amplitudes at depths ``z``, ``[*B, Nz, C, 2]``."""
-        return self._by_element(z, lambda k, zl: self._background_element(k, zl, comps), -3)
+        return self._by_element(z, lambda k, zl, idx: self._background_element(k, zl, comps), -3)
 
     def fourier(self, z, components: str | Sequence[str] = "all",
                 which: str = "total") -> torch.Tensor:
@@ -298,7 +325,7 @@ class FieldObservables(Observables):
         self._check_which(which)
         out = 0
         if which != "background":
-            out = self._by_element(z, lambda k, zl: self._element_fields(k, zl, comps), -4)
+            out = self._by_element(z, lambda k, zl, idx: self._element_fields(k, zl, comps), -4)
         if which != "scattered" and self.modal.background is not None:
             out = out + self._background(z, comps)[..., None, :] * self._grid_phase_harmonics()
         return out
@@ -313,17 +340,11 @@ class FieldObservables(Observables):
         return g[..., None, None, :, None]
 
     # -- real space ------------------------------------------------------------
-
-    def _phase(self, x: torch.Tensor, y: torch.Tensor, bloch: bool) -> torch.Tensor:
-        """``exp(j k0 (kx x + ky y))`` per harmonic at points ``(x, y)``, ``[*B, Np, Nh]``."""
-        ls = self.modal.prepared.layersolver
-        kx, ky = ls.kx, ls.ky
-        if not bloch:
-            i0 = specular_index(ls.m_flat, ls.n_flat)
-            kx, ky = kx - kx[..., i0:i0 + 1], ky - ky[..., i0:i0 + 1]
-        k0 = self._k0(kx.ndim - 1)[..., None, None]
-        arg = k0 * (kx[..., None, :] * x[..., None] + ky[..., None, :] * y[..., None])
-        return torch.exp(1j * arg)
+    #
+    # Real space is the pattern grid (Config.ny, Config.nx). ``pix`` selects
+    # pixels: ``None`` is the full grid (ifft2), else index tensors ``(jj, ii)``
+    # of shape [P] (direct sum over harmonics). With ``zipped`` pixel p is
+    # evaluated at depth z[p] only.
 
     def _background_phase(self, x: torch.Tensor, y: torch.Tensor, bloch: bool) -> torch.Tensor:
         """In-plane phase of the background field at points ``(x, y)`` (any
@@ -348,43 +369,133 @@ class FieldObservables(Observables):
         a = a.reshape(*a.shape[:-1], *([1] * ndim_after), a.shape[-1])
         return (t * a).sum(-1)
 
-    def _points(self, z, x, y, comps, which, excitation, bloch) -> torch.Tensor:
-        """Fields on the product ``z × points(x, y)``, ``[*B, Nz, C, Np, ncol]``."""
-        comps = _components(comps)
-        self._check_which(which)
-        out = 0
-        if which != "background":
-            coef = self.fourier(z, comps, "scattered" if self.modal.background is not None else "total")
-            ph = self._phase(x, y, bloch)                             # [*B, Np, Nh]
-            out = torch.einsum("...zchn,...ph->...zcpn", coef, ph.to(coef.dtype))
-        if which != "scattered" and self.modal.background is not None:
-            ph = self._background_phase(x, y, bloch)                  # [*B, Np]
-            out = out + self._background(z, comps)[..., None, :] * ph[..., None, None, :, None]
-        return self._excite(out, excitation, 3)
-
-    def _coords(self, v, n_default: int, axis: int) -> torch.Tensor:
-        """Coordinate samples along Cartesian ``axis``: a tensor, or a sample
-        count over one period of the lattice vector ``a1``/``a2``."""
+    def _pixels_xy(self, pix):
+        """Cartesian coordinates of the pixels, shape ``(ny, nx)`` or ``[P]``."""
+        ls = self.modal.prepared.layersolver
         spec = self.modal.prepared.model_spec
-        dt = self.interfaces.dtype
-        if v is None or isinstance(v, int):
-            n = n_default if v is None else v
-            a = (spec.a1 if axis == 0 else spec.a2)[axis]
-            return torch.arange(n, dtype=dt, device=self.interfaces.device) / n * a
-        return torch.as_tensor(v, dtype=dt, device=self.interfaces.device).reshape(-1)
+        ny, nx = ls.config.ny, ls.config.nx
+        dt, dev = self.interfaces.dtype, self.interfaces.device
+        if pix is None:
+            fi = (torch.arange(nx, dtype=dt, device=dev) / nx)[None, :]
+            fj = (torch.arange(ny, dtype=dt, device=dev) / ny)[:, None]
+        else:
+            fi, fj = pix[1].to(dt) / nx, pix[0].to(dt) / ny
+        return fi * spec.a1[0] + fj * spec.a2[0], fi * spec.a1[1] + fj * spec.a2[1]
 
-    def field_xy(self, z, grid: tuple[int, int] | None = None,
-                 components: str | Sequence[str] = "all", which: str = "total",
-                 excitation=None, bloch: bool = True) -> torch.Tensor:
-        """Fields on full ``xy`` planes (``ifft2``).
+    @staticmethod
+    def _place(t: torch.Tensor, pix, zipped: bool) -> torch.Tensor:
+        """Broadcast a per-pixel ``[*B, *S]`` tensor against a real-space result."""
+        if pix is None:
+            return t[..., None, None, :, :, None]
+        return t[..., :, None, None] if zipped else t[..., None, None, :, None]
+
+    @staticmethod
+    def _place_amplitude(t: torch.Tensor, pix, zipped: bool) -> torch.Tensor:
+        """Broadcast a per-depth ``[*B, Nz, C, n]`` tensor against a real-space result."""
+        if pix is None:
+            return t[..., None, None, :]
+        return t if zipped else t[..., None, :]
+
+    def _synth(self, h: torch.Tensor, pix, zipped: bool) -> torch.Tensor:
+        """Harmonics ``[*B, Nz, C, Nh, n]`` to the pixels, without Bloch factor:
+        ``[*B, Nz, C, ny, nx, n]``, ``[*B, Nz, C, P, n]`` or zipped ``[*B, P, C, n]``."""
+        ls = self.modal.prepared.layersolver
+        m, n = ls.m_flat, ls.n_flat
+        ny, nx = ls.config.ny, ls.config.nx
+        if pix is None:
+            c = h.movedim(-1, -2)                                      # [..., ncol, Nh]
+            g = torch.zeros(*c.shape[:-1], ny, nx, dtype=c.dtype, device=c.device)
+            g[..., n % ny, m % nx] = c
+            return torch.fft.ifft2(g, norm="forward").movedim(-3, -1)
+        jj, ii = pix
+        frac = ii[:, None].to(h.real.dtype) * m / nx + jj[:, None].to(h.real.dtype) * n / ny
+        ph = torch.exp(2j * torch.pi * frac).to(h.dtype)               # [P, Nh]
+        if zipped:
+            return torch.einsum("...pchn,ph->...pcn", h, ph)
+        return torch.einsum("...zchn,ph->...zcpn", h, ph)
+
+    def _element_real(self, k: int, z: torch.Tensor, idx: torch.Tensor, comps: tuple[str, ...],
+                      pix, zipped: bool, continuous: bool) -> torch.Tensor:
+        """Real-space field of element ``k`` without the Bloch factor and the
+        background part (the scattered field under the scattered formulation).
+
+        With ``continuous`` and a factorized layer, ``Ex``/``Ey`` are rebuilt
+        from the continuous parts, ``E = E_T + D_N / eps`` (:func:`continuous_parts`),
+        of the total field.
+        """
+        if zipped:
+            pix = (pix[0][idx], pix[1][idx])
+        fact = self._factorization(k) if continuous else None
+        in_plane = [c for c in comps if c in ("Ex", "Ey")]
+        if fact is None or not in_plane:
+            return self._synth(self._element_fields(k, z, comps), pix, zipped)
+        cdim = -2 if zipped else (-4 if pix is None else -3)
+        others = [c for c in comps if c not in in_plane]
+        parts = {}
+        if others:
+            o = self._synth(self._element_fields(k, z, tuple(others)), pix, zipped)
+            parts.update({c: o.select(cdim, i) for i, c in enumerate(others)})
+
+        proj, inv_solve, eps = fact
+        bg = self.modal.background
+        h = self._element_fields(k, z, ("Ex", "Ey"))                   # [*B, Nz, 2, Nh, n]
+        if bg is not None:
+            h = h + self._background_element(k, z, ("Ex", "Ey"))[..., None, :] * self._grid_phase_harmonics()
+        Nz, _, Nh, ncol = h.shape[-4:]
+        flat = [h[..., i, :, :].movedim(-3, -2).reshape(*h.shape[:-4], Nh, Nz * ncol) for i in (0, 1)]
+        etx, ety, dnx, dny = (v.reshape(*v.shape[:-1], Nz, ncol).movedim(-2, -3)
+                              for v in continuous_parts(*flat, proj, inv_solve))
+        eps_pix = eps if pix is None else eps[..., pix[0], pix[1]]
+        e = (self._synth(torch.stack([etx, ety], -3), pix, zipped)
+             + self._synth(torch.stack([dnx, dny], -3), pix, zipped) / self._place(eps_pix, pix, zipped))
+        if bg is not None:
+            X, Y = self._pixels_xy(pix)
+            e = e - (self._place_amplitude(self._background_element(k, z, ("Ex", "Ey")), pix, zipped)
+                     * self._place(self._background_phase(X, Y, False), pix, zipped))
+        parts.update({"Ex": e.select(cdim, 0), "Ey": e.select(cdim, 1)})
+        return torch.stack([parts[c] for c in comps], cdim)
+
+    def _real(self, z, components, which: str, excitation, bloch: bool, reconstruct: str,
+              pix=None, zipped: bool = False) -> torch.Tensor:
+        """Fields on the pixels ``pix`` (see :meth:`_synth` for the layouts)."""
+        comps = _components(components)
+        self._check_which(which)
+        if reconstruct not in _RECONSTRUCT:
+            raise ValueError(f"reconstruct must be one of {_RECONSTRUCT}, got {reconstruct!r}")
+        ls = self.modal.prepared.layersolver
+        X, Y = self._pixels_xy(pix)
+        f = 0
+        if which != "background":
+            dim = -3 if zipped else (-5 if pix is None else -4)
+            f = self._by_element(z, lambda k, zl, idx: self._element_real(
+                k, zl, idx, comps, pix, zipped, reconstruct == "continuous"), dim)
+            if bloch:
+                i0 = specular_index(ls.m_flat, ls.n_flat)
+                kx, ky = ls.kx[..., i0], ls.ky[..., i0]
+                k0 = self._k0(kx.ndim)
+                pad = (1,) * X.ndim
+                arg = (k0 * kx).reshape(*kx.shape, *pad) * X + (k0 * ky).reshape(*ky.shape, *pad) * Y
+                f = f * self._place(torch.exp(1j * arg), pix, zipped).to(f.dtype)
+        if which != "scattered" and self.modal.background is not None:
+            ph = self._background_phase(X, Y, bloch)                  # [*B, *S]
+            f = f + (self._place_amplitude(self._background(z, comps), pix, zipped)
+                     * self._place(ph, pix, zipped))
+        return self._excite(f, excitation, 2 if zipped else (4 if pix is None else 3))
+
+    def _index(self, v, n: int, name: str) -> torch.Tensor:
+        t = torch.as_tensor(v, dtype=torch.long, device=self.interfaces.device).reshape(-1)
+        if ((t < 0) | (t >= n)).any():
+            raise ValueError(f"{name} must index the pattern grid, 0 <= {name} < {n}")
+        return t
+
+    def field_xy(self, z, components: str | Sequence[str] = "all", which: str = "total",
+                 excitation=None, bloch: bool = True, reconstruct: str = "fourier") -> torch.Tensor:
+        """Fields on the pattern grid ``(Config.ny, Config.nx)`` at depths ``z`` (``ifft2``).
 
         Parameters
         ----------
         z : torch.Tensor or float
             Absolute depths.
-        grid : (ny, nx), optional
-            Pixels per cell; defaults to ``(Config.ny, Config.nx)``. Must
-            hold the harmonic span (no aliasing).
         components, which
             See :meth:`fourier`.
         excitation : torch.Tensor, optional
@@ -392,84 +503,62 @@ class FieldObservables(Observables):
         bloch : bool, default True
             Include the Bloch factor ``exp(j k_par . r)`` of the specular
             harmonic (along periodic axes).
+        reconstruct : {"fourier", "continuous"}, default "fourier"
+            ``"fourier"`` sums the harmonics of every component.
+            ``"continuous"`` rebuilds ``Ex``, ``Ey`` in layers with a TVF
+            factorization from the parts continuous across material edges,
+            ``E = E_T + D_N / eps`` (the normal ``E`` jumps at an edge, so its
+            truncated Fourier series rings there); elsewhere it equals
+            ``"fourier"``. Under the scattered formulation the split uses the
+            grid harmonics of the background (see :meth:`fourier`).
 
         Returns
         -------
         torch.Tensor
             ``[*B, Nz, C, ny, nx, 2]`` (last axis dropped with ``excitation``).
         """
-        comps = _components(components)
-        self._check_which(which)
+        return self._real(z, components, which, excitation, bloch, reconstruct)
+
+    def field_xz(self, j: int, z, components: str | Sequence[str] = "all",
+                 which: str = "total", excitation=None, bloch: bool = True,
+                 reconstruct: str = "fourier") -> torch.Tensor:
+        """Fields on grid row ``j`` (along ``a1``) at depths ``z``, ``[*B, Nz, C, nx, 2]``.
+
+        Equals ``field_xy(...)[..., j, :, :]`` without building the plane.
+        Parameters as in :meth:`field_xy`.
+        """
         ls = self.modal.prepared.layersolver
-        spec = self.modal.prepared.model_spec
-        ny, nx = grid if grid is not None else (ls.config.ny, ls.config.nx)
-        m, n = ls.m_flat, ls.n_flat
-        if int(m.max() - m.min()) >= nx or int(n.max() - n.min()) >= ny:
-            raise ValueError(f"grid {(ny, nx)} is too small for the harmonic span "
-                             f"m in [{int(m.min())}, {int(m.max())}], n in [{int(n.min())}, {int(n.max())}]")
-        dt, dev = self.interfaces.dtype, self.interfaces.device
-        fi = torch.arange(nx, dtype=dt, device=dev) / nx
-        fj = torch.arange(ny, dtype=dt, device=dev) / ny
-        X = fi[None, :] * spec.a1[0] + fj[:, None] * spec.a2[0]
-        Y = fi[None, :] * spec.a1[1] + fj[:, None] * spec.a2[1]
-        f = 0
-        if which != "background":
-            coef = self.fourier(z, comps, "scattered" if self.modal.background is not None else "total")
-            c = coef.movedim(-1, -2)                                  # [..., ncol, Nh]
-            g = torch.zeros(*c.shape[:-1], ny, nx, dtype=c.dtype, device=c.device)
-            g[..., n % ny, m % nx] = c
-            f = torch.fft.ifft2(g, norm="forward").movedim(-3, -1)    # [*B, Nz, C, ny, nx, ncol]
-            if bloch:
-                i0 = specular_index(m, n)
-                k0 = self._k0(ls.kx.ndim - 1)[..., None, None]
-                arg = k0 * (ls.kx[..., i0, None, None] * X + ls.ky[..., i0, None, None] * Y)
-                f = f * torch.exp(1j * arg)[..., None, None, :, :, None].to(f.dtype)
-        if which != "scattered" and self.modal.background is not None:
-            ph = self._background_phase(X, Y, bloch)                  # [*B, ny, nx]
-            f = f + self._background(z, comps)[..., None, None, :] * ph[..., None, None, :, :, None]
-        return self._excite(f, excitation, 4)
+        jj = self._index(j, ls.config.ny, "j")
+        ii = torch.arange(ls.config.nx, device=jj.device)
+        pix = (jj.expand_as(ii), ii)
+        return self._real(z, components, which, excitation, bloch, reconstruct, pix)
 
-    def field_xz(self, y: float, z, x=None, components: str | Sequence[str] = "all",
-                 which: str = "total", excitation=None, bloch: bool = True) -> torch.Tensor:
-        """Fields on an ``xz`` cut at fixed ``y`` (direct sum, no grid).
+    def field_yz(self, i: int, z, components: str | Sequence[str] = "all",
+                 which: str = "total", excitation=None, bloch: bool = True,
+                 reconstruct: str = "fourier") -> torch.Tensor:
+        """Fields on grid column ``i`` (along ``a2``) at depths ``z``, ``[*B, Nz, C, ny, 2]``.
 
-        ``x`` is a tensor of coordinates or a sample count over one period
-        ``a1`` (default ``Config.nx``). Returns ``[*B, Nz, C, Nx, 2]``.
+        Equals ``field_xy(...)[..., :, i, :]`` without building the plane.
+        Parameters as in :meth:`field_xy`.
         """
-        xs = self._coords(x, self.modal.prepared.layersolver.config.nx, 0)
-        ys = torch.full_like(xs, float(y))
-        return self._points(z, xs, ys, components, which, excitation, bloch)
+        ls = self.modal.prepared.layersolver
+        ii = self._index(i, ls.config.nx, "i")
+        jj = torch.arange(ls.config.ny, device=ii.device)
+        pix = (jj, ii.expand_as(jj))
+        return self._real(z, components, which, excitation, bloch, reconstruct, pix)
 
-    def field_yz(self, x: float, z, y=None, components: str | Sequence[str] = "all",
-                 which: str = "total", excitation=None, bloch: bool = True) -> torch.Tensor:
-        """Fields on a ``yz`` cut at fixed ``x`` (direct sum, no grid).
-
-        ``y`` is a tensor of coordinates or a sample count over one period
-        ``a2`` (default ``Config.ny``). Returns ``[*B, Nz, C, Ny, 2]``.
-        """
-        ys = self._coords(y, self.modal.prepared.layersolver.config.ny, 1)
-        xs = torch.full_like(ys, float(x))
-        return self._points(z, xs, ys, components, which, excitation, bloch)
-
-    def field_points(self, x, y, z, components: str | Sequence[str] = "all",
-                     which: str = "total", excitation=None, bloch: bool = True) -> torch.Tensor:
-        """Fields at points ``(x[i], y[i], z[i])`` (same shapes, flattened).
-
-        Returns ``[*B, Np, C, 2]``.
-        """
-        comps = _components(components)
-        self._check_which(which)
-        dt, dev = self.interfaces.dtype, self.interfaces.device
-        x, y, z = (torch.as_tensor(v, dtype=dt, device=dev).reshape(-1) for v in (x, y, z))
-        out = 0
-        if which != "background":
-            coef = self.fourier(z, comps, "scattered" if self.modal.background is not None else "total")
-            ph = self._phase(x, y, bloch)                             # [*B, Np, Nh]
-            out = torch.einsum("...pchn,...ph->...pcn", coef, ph.to(coef.dtype))
-        if which != "scattered" and self.modal.background is not None:
-            ph = self._background_phase(x, y, bloch)                  # [*B, Np]
-            out = out + self._background(z, comps) * ph[..., None, None]
-        return self._excite(out, excitation, 2)
+    def field_points(self, i, j, z, components: str | Sequence[str] = "all",
+                     which: str = "total", excitation=None, bloch: bool = True,
+                     reconstruct: str = "fourier") -> torch.Tensor:
+        """Fields at grid pixels ``(j[p], i[p])`` and depths ``z[p]`` (same
+        lengths), ``[*B, Np, C, 2]``. Parameters as in :meth:`field_xy`."""
+        ls = self.modal.prepared.layersolver
+        ii = self._index(i, ls.config.nx, "i")
+        jj = self._index(j, ls.config.ny, "j")
+        z = torch.as_tensor(z, dtype=self.interfaces.dtype, device=self.interfaces.device).reshape(-1)
+        if not ii.shape == jj.shape == z.shape:
+            raise ValueError("i, j and z must have the same length")
+        return self._real(z, components, which, excitation, bloch, reconstruct, (jj, ii), True)
 
     # -- derived quantities ----------------------------------------------------
 
@@ -512,40 +601,43 @@ class FieldObservables(Observables):
         inc = self._incident_power(excitation)
         return flux / inc.unsqueeze(-2 if excitation is None else -1)
 
-    def intensity(self, z, grid: tuple[int, int] | None = None, which: str = "total",
-                  excitation=None, bloch: bool = True) -> torch.Tensor:
-        """``|E|^2`` on ``xy`` planes (incident wave of unit amplitude).
+    def intensity(self, z, which: str = "total", excitation=None,
+                  reconstruct: str = "fourier") -> torch.Tensor:
+        """``|E|^2`` on the pattern grid (incident wave of unit amplitude);
+        ``reconstruct`` as in :meth:`field_xy`.
 
         Returns
         -------
         torch.Tensor
             ``[*B, Nz, ny, nx, 2]``, or ``[*B, Nz, ny, nx]`` with ``excitation``.
         """
-        E = self.field_xy(z, grid, "E", which, excitation, bloch)
+        E = self.field_xy(z, "E", which, excitation, False, reconstruct)
         return (E.abs() ** 2).sum(-4 if excitation is None else -3)
 
-    def absorption_map(self, z, which: str = "total", excitation=None) -> torch.Tensor:
+    def absorption_map(self, z, which: str = "total", excitation=None,
+                       reconstruct: str = "fourier") -> torch.Tensor:
         """Absorbed power density ``(k0 / 2) Im(eps) |E|^2``, normalized to the
         incident flux, on the pattern grid ``(Config.ny, Config.nx)``.
 
         Its integral over ``z`` (cell-averaged in ``xy``) is the absorbed
-        fraction; units are ``1 / length``.
+        fraction; units are ``1 / length``. Under a TVF factorization use
+        ``reconstruct="continuous"`` (see :meth:`field_xy`): with
+        ``"fourier"`` the normal ``E`` rings at lossy edges and the integral
+        converges slowly. The absorbed fraction of a layer is also the
+        :meth:`poynting_z` difference between its faces.
 
         Returns
         -------
         torch.Tensor
             ``[*B, Nz, ny, nx, 2]``, or ``[*B, Nz, ny, nx]`` with ``excitation``.
         """
-        prepared = self.modal.prepared
-        ls, spec = prepared.layersolver, prepared.model_spec
+        ls = self.modal.prepared.layersolver
         ny, nx = ls.config.ny, ls.config.nx
         lead = len(self._batch)
         reg = ls.config.grazing_eps_reg
-        ops = prepared.ops
 
-        def eps_of(k, zl):
-            element = (spec.incidence if k == 0 else
-                       spec.transmission if k == len(ops) - 1 else spec.layers[k - 1])
+        def eps_of(k, zl, idx):
+            element = self._element_spec(k)
             if isinstance(element, PatternedLayer):
                 e = to_complex(ls.eps_grid(element)[0])               # [*E, ny, nx]
             else:
@@ -556,7 +648,7 @@ class FieldObservables(Observables):
 
         eps = self._by_element(z, eps_of, -3)                          # [*B', Nz, ny, nx]
         k0 = self._k0(lead)[..., None, None, None]
-        I = self.intensity(z, (ny, nx), which, excitation)
+        I = self.intensity(z, which, excitation, reconstruct)
         inc = self._incident_power(excitation)
         if excitation is None:
             return 0.5 * k0[..., None] * eps.imag[..., None] * I / inc[..., None, None, None, :]

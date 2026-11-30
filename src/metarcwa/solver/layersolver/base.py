@@ -394,7 +394,8 @@ class LayerSolver:
                 if source is not None:
                     Phi = Block2x2(W, W, V, -V).to_dense(self.m_flat.shape[0])
                     source = replace(source, phi_lu=torch.linalg.lu_factor(Phi))
-                return ModalOperator(lam, W, V, layer.thickness, source=source)
+                return ModalOperator(lam, W, V, layer.thickness, source=source,
+                                     tvf_fields=tvf_fields)
             elif self.modesolver == "matexp":
                 # Cheap upper bound on the modal exponent, no eigenvalues
                 # needed: lam^2 ~ kx^2 + ky^2 - eps for the isotropic system,
@@ -443,7 +444,7 @@ class LayerSolver:
                 return TransferOperator(
                     P, Q, Nh, lam_bound, self.config,
                     gap_background=gap_background, thickness=layer.thickness,
-                    source=source,
+                    source=source, tvf_fields=tvf_fields,
                 )
             else:
                 raise NotImplementedError(

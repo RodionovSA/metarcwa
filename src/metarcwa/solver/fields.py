@@ -29,6 +29,7 @@ import torch
 from metarcwa.solver.blockmatrix import apply_vec, solve_vec
 from metarcwa.solver.layersolver._modes import _regularize_eps
 from metarcwa.solver.layersolver.homogeneous import homogeneous_kz
+from metarcwa.solver.layersolver.isotropic import compute_A
 from metarcwa.solver.layersolver.matexpsolver import (
     slice_count, system_matrix, transfer_matrix, transfer_to_smatrix)
 from metarcwa.solver.polarization import sp_matrix
@@ -276,6 +277,49 @@ def longitudinal(psi: torch.Tensor, Kx, Ky, eps_solve, want_ez: bool = True,
         sz = eps_solve(v if ez_source is None else v - ez_source)
     uz = 1j * (apply_vec(Ky, sx) - apply_vec(Kx, sy)) if want_hz else None
     return sz, uz
+
+
+def normal_projector(tvf_fields, m_flat: torch.Tensor, n_flat: torch.Tensor):
+    """Blocks of ``E -> [[N N^H]] E``, the part of ``E`` normal to the
+    material edges in the factorization of ``compute_isotropic``.
+
+    The factorized ``D = [[eps]] E - ([[eps]] - [[1/eps]]^-1) [[N N^H]] E``
+    has ``[[N N^H]] = [[Axx, -Axy], [-Ayx, Ayy]]`` with the blocks of
+    :func:`~metarcwa.solver.layersolver.isotropic.compute_A`.
+
+    Returns
+    -------
+    tuple of torch.Tensor
+        ``(Axx, Axy, Ayx, Ayy)``, ``[1, Nh, Nh]`` each.
+    """
+    return tuple(b.data for b in compute_A(*tvf_fields, m_flat, n_flat))
+
+
+def continuous_parts(ex: torch.Tensor, ey: torch.Tensor, proj, inv_eps_solve):
+    """Harmonics of the fields that are continuous across material edges.
+
+    ``E_T = E - [[N N^H]] E`` (tangential to the edges) and
+    ``D_N = [[1/eps]]^-1 [[N N^H]] E`` (normal ``D``), so that in real space
+    ``E(r) = E_T(r) + D_N(r) / eps(r)``.
+
+    Parameters
+    ----------
+    ex, ey : torch.Tensor
+        ``Ex``, ``Ey`` harmonics, ``[*B, Nh, M]``.
+    proj : tuple of torch.Tensor
+        :func:`normal_projector`.
+    inv_eps_solve : callable
+        ``v -> [[1/eps]]^-1 v``.
+
+    Returns
+    -------
+    etx, ety, dnx, dny : torch.Tensor
+        ``[*B, Nh, M]`` each.
+    """
+    Axx, Axy, Ayx, Ayy = proj
+    nx = Axx @ ex - Axy @ ey
+    ny = Ayy @ ey - Ayx @ ex
+    return ex - nx, ey - ny, inv_eps_solve(nx), inv_eps_solve(ny)
 
 
 def transfer_slices(op, psi_L: torch.Tensor, psi_R: torch.Tensor, wvl: torch.Tensor,

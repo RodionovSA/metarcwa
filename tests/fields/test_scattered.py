@@ -28,7 +28,7 @@ def test_total_matches_total_formulation(modesolver, phi):
     _, sca = _fo(modesolver, theta=theta, phi=phi, ridge_thickness=0.9)
     z = torch.cat([Z, torch.tensor([0.95, 1.05], dtype=DT)])
     assert_close(sca.fourier(z), tot.fourier(z), rtol=1e-7, atol=1e-9)
-    assert_close(sca.field_xz(0.1, z), tot.field_xz(0.1, z), rtol=1e-7, atol=1e-9)
+    assert_close(sca.field_xz(1, z), tot.field_xz(1, z), rtol=1e-7, atol=1e-9)
     assert_close(sca.field_xy(z[:3]), tot.field_xy(z[:3]), rtol=1e-7, atol=1e-9)
 
 
@@ -85,8 +85,8 @@ def test_source_ode_residual_inside_ridge():
 
 def test_background_and_which():
     _, fo = _fo("matexp", theta=0.3)
-    tot = fo.field_xz(0.1, Z)
-    assert_close(tot, fo.field_xz(0.1, Z, which="scattered") + fo.field_xz(0.1, Z, which="background"))
+    tot = fo.field_xz(1, Z)
+    assert_close(tot, fo.field_xz(1, Z, which="scattered") + fo.field_xz(1, Z, which="background"))
     _, fo_u = _fo("matexp", theta=0.3, patterned=False)
     assert fo_u.fourier(Z, which="scattered").abs().max() == 0
     fo_p = FieldObservables(Solver(make_model(), make_config()).run(fields=True))

@@ -102,24 +102,51 @@ is computed on first use and cached: `b±`, slice-boundary fields, the `[[eps]]`
 source terms. All depths of an element are then evaluated in one batched call. The result is
 `[*B, Nz, C, Nh, 2]`.
 
-Real space:
+Real space is always the pattern grid `(Config.ny, Config.nx)` of the model; nothing is
+interpolated (that belongs to visualization). Pixel `(j, i)` is at
+`r = (i/nx) a1 + (j/ny) a2`, the pattern-grid convention. Cuts and points are given by grid
+indices; `z` can be any depth.
 
 | Method | Projection | Shape |
 |--------|------------|-------|
-| `field_xy(z, grid)` | `ifft2` (grid must hold the harmonic span) | `[*B, Nz, C, ny, nx, 2]` |
-| `field_xz(y, z, x)`, `field_yz(x, z, y)` | phase matrix `exp(j k0 (kx x + ky y))`, no grid | `[*B, Nz, C, Np, 2]` |
-| `field_points(x, y, z)` | per point | `[*B, Np, C, 2]` |
+| `field_xy(z)` | `ifft2` | `[*B, Nz, C, ny, nx, 2]` |
+| `field_xz(j, z)`, `field_yz(i, z)` | grid row `j` / column `i`, direct sum over harmonics | `[*B, Nz, C, nx \| ny, 2]` |
+| `field_points(i, j, z)` | pixel `(j[p], i[p])` at depth `z[p]` | `[*B, Np, C, 2]` |
 
-Pixel `(j, i)` of an `xy` grid is at `r = (i/nx) a1 + (j/ny) a2`, the pattern-grid
-convention. `bloch=False` omits the Bloch factor of the specular harmonic.
+`bloch=False` omits the Bloch factor of the specular harmonic.
 `excitation=(a_s, a_p)` contracts the last axis. `components` accepts names or the groups
 `"all"`, `"E"`, `"H"`, `"tangential"`. `Ez` is computed only when it is requested.
+
+### `reconstruct="continuous"`
+
+With a TVF factorization the solver's in-plane relation is
+
+```
+D = [[eps]] E − ([[eps]] − [[1/eps]]^{-1}) [[N N^H]] E,   [[N N^H]] = [[Axx, −Axy], [−Ayx, Ayy]]
+```
+
+(`compute_A` / `compute_Qfact`). The normal component of `E` jumps at a material edge, so
+the truncated Fourier sum of `Ex`, `Ey` rings there (`reconstruct="fourier"`, the default).
+`"continuous"` takes the harmonics of the two parts that are continuous across edges,
+
+```
+E_T = E − [[N N^H]] E,     D_N = [[1/eps]]^{-1} [[N N^H]] E
+```
+
+(`continuous_parts`), sums those, and sets `E(r) = E_T(r) + D_N(r) / eps(r)` pixelwise. The
+operators keep the TVF tangent field they were built from (`tvf_fields`); the projector and
+the `[[1/eps]]` LU are cached per layer. Only `Ex`, `Ey` in factorized layers change; `Ez`
+(tangential to vertical walls), `H`, and every other element are the Fourier sums. Under the
+scattered formulation the split is applied to the total field, with the background in its
+grid harmonics (exact without tilt along a PML axis); `which="scattered"` subtracts the
+exact background afterwards. `field_xy`, the cuts, `field_points`, `intensity` and
+`absorption_map` accept it.
 
 Derived quantities, normalized to the incident flux (a unit-amplitude wave):
 
 - `poynting_z(z)`: cell-averaged z-flux through each plane (Parseval). Below the stack this
   is `T`; above a lossless stack it is `1 − R`.
-- `intensity(z)`: `|E|²` on `xy` planes.
+- `intensity(z)`: `|E|²` on the grid.
 - `absorption_map(z)`: `(k0/2) Im(eps) |E|²` on the pattern grid (units 1/length). Its `z`
   integral, cell-averaged, is the absorbed fraction.
 
@@ -136,8 +163,10 @@ p-polarization. The volume integral is 10% / 5% / 2.6% above the flux difference
 the edges) is barely affected.
 
 The same applies to `E` maps inside patterned layers under a factorization. The tangential
-`E` and `H`, and `D_n = [[eps]] E_n`, are continuous and converge. The normal component of
-`E` near material edges converges as `O(1/Nh)`.
+`E` and `H`, and `D_n`, are continuous and converge; the Fourier sum of the normal component
+of `E` near material edges converges as `O(1/Nh)`. `reconstruct="continuous"` (below) removes
+this: on the same ridge the volume integral matches the flux difference to 0.3% / 0.005% /
+0.002% at `m = 5 / 10 / 20`, and the jump of `eps Ex` across the edge drops from 55% to 2%.
 
 Everything is differentiable: nothing is detached, so gradients flow to any input that
 requires grad (thickness, pattern, permittivity parameters).
@@ -179,5 +208,8 @@ with a tilt along the periodic axis only, the total field equals the one of
 - Scattered formulation: total = total formulation, faces = `Observables.scattered_coefficients`,
   the source ODE `dpsi/dz̃ = A psi + f` holds inside the ridge, continuity under tilt along the
   PML axis.
+- Continuous reconstruction: absorption integral = flux difference in a lossy TVF ridge,
+  `eps Ex` continuous across the edge, equal to `"fourier"` without a factorization, eig =
+  matexp, scattered = total formulation; cuts and points = rows / pixels of `field_xy`.
 - Derived: flux = `T` / `1 − R`; absorption integrates to `1 − R − T`; autograd gradients of
   `|E(r0)|²` with respect to width and thickness match finite differences (eig and matexp).

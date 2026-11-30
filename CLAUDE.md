@@ -101,7 +101,7 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 | `background.py` | `solve_background` → `BackgroundField`: 1-harmonic solve of the background stack (patterned → `medium_void`) for unit s/p incidence = `E_inc` per layer; built from `homogeneous_modes` / `S_boundary` / `S_prop` / `.star` with size-1 DIAG leaves |
 | `polarization.py` | `sp_vectors` / `sp_matrix`: the s/p tangential-E basis (with the `rho → 0` fallback), shared by `background.py` and `Observables` |
 | `scattered.py` | PML scattered-field source: `layer_source` (FFT of `Δε e^{jk∥·r}` → `f`, `g`), `modal_affine` (closed form, stable `phi1`), `phi_solve`, `transfer_affine` (augmented `matrix_exp` per slice + phase-shifted squaring), `layer_affine` |
-| `fields.py` | Field numerics: `incident_amplitudes`, `gap_amplitudes` (backward sweep, also for matexp sub-slices), `modal_coefficients` / `modal_field` / `modal_particular` (eigenmode interior, stable reference planes), `transfer_slices` / `transfer_field` (matexp interior: sub-stack of slices + intra-slice `expm`), `longitudinal` (`Ez`, `Hz`) |
+| `fields.py` | Field numerics: `incident_amplitudes`, `gap_amplitudes` (backward sweep, also for matexp sub-slices), `modal_coefficients` / `modal_field` / `modal_particular` (eigenmode interior, stable reference planes), `transfer_slices` / `transfer_field` (matexp interior: sub-stack of slices + intra-slice `expm`), `longitudinal` (`Ez`, `Hz`), `normal_projector` / `continuous_parts` (TVF continuous reconstruction) |
 | `blockmatrix.py` | `Block` / `Block2x2`: structured operator algebra + Redheffer star product; `apply_vec` / `solve_vec` (operator × dense vector) |
 | `convolution.py` | Fourier convolution matrix helpers |
 | `layersolver/base.py` | `LayerSolver`: `.prepare(element)` builds a `LayerOperator` (expensive: TVF/convolution/eigendecomp, unless `modesolver="matexp"` — see gotchas); `.smatrix(op)` delegates to `op.smatrix(background)` (cheap, unless `matexp`); `.run(element)` = both (there is no `.solve()`); `.eps_grid(layer)` (regularized patterned grid, shared with field `Ez`); precomputes vacuum modes `W0`/`V0`/`background` |
@@ -120,7 +120,7 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 | Class | Responsibility |
 |-------|----------------|
 | `Observables(modal_solution)` | s/p Jones matrices per diffraction channel: `.jones(kind, in_order, out_order)` → `[..., 2, 2]`; `.reflection(pol)` / `.transmission(pol)` → (co, cross) amplitudes; `.scatter(excitation, ...)` for arbitrary `(a_s, a_p)`. Returns amplitudes, not power — the caller applies `|·|²` and the transmission Poynting-flux factor (see `examples/interface.ipynb`). Under a PML only order `(0, 0)`; with the scattered-field formulation also `background_jones`, `scattered_coefficients` / `scattered_field` (grid), `scattered_power`, `extinction`, `scattering_pattern` (angular dσ/dΩ, or dσ'/dθ for a one-axis PML) (`region="cell" \| "physical"`), see `docs/PML.md` "Observables". |
-| `FieldObservables(field_solution)` (`fields.py`) | Subclass of `Observables`. `.fourier(z, components, which)` → `[*B, Nz, C, Nh, 2]` (absolute `z`, `0` = top of first layer; grouped by element, per-element `z`-independent data cached); real space `.field_xy` (`ifft2`), `.field_xz` / `.field_yz` / `.field_points` (direct phase-matrix sum, no grid); `.poynting_z`, `.intensity`, `.absorption_map` (normalized to incident flux). Components `Ex..Hz` (`H` = normalized `U`); `which="total"\|"scattered"\|"background"` under the scattered formulation. See `docs/fields.md`. |
+| `FieldObservables(field_solution)` (`fields.py`) | Subclass of `Observables`. `.fourier(z, components, which)` → `[*B, Nz, C, Nh, 2]` (absolute `z`, `0` = top of first layer; grouped by element, per-element `z`-independent data cached); real space only on the pattern grid: `.field_xy` (`ifft2`), `.field_xz(j)` / `.field_yz(i)` / `.field_points(i, j, z)` (grid indices, direct sum); `.poynting_z`, `.intensity`, `.absorption_map` (normalized to incident flux). `reconstruct="continuous"` rebuilds in-plane `E` in TVF layers from `E_T`, `D_N`. Components `Ex..Hz` (`H` = normalized `U`); `which="total"\|"scattered"\|"background"` under the scattered formulation. See `docs/fields.md`. |
 
 `src/metarcwa/_dtypes.py` — `to_complex` / `to_real` / `_REAL_TO_COMPLEX`, shared by `model` and
 `solver` (lives at package root so `solver` never imports `model` utils).
@@ -247,6 +247,11 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
   backward wave to the right face (never `op.transfer`, which overflows in thick evanescent layers).
 - `torch.linalg.lu_solve` gives wrong results on LU factors reshaped after `lu_factor`: reshape the
   matrix to the batch dims first, then factorize (`FieldObservables._eps_solve`).
+- Field outputs are on the model's pattern grid only (no custom grids, no off-grid points);
+  interpolation belongs in a future visualization module, not in the core.
+- Under TVF, `absorption_map` / `E` maps with the default `reconstruct="fourier"` ring at lossy
+  edges (normal `E` jumps); use `reconstruct="continuous"`, or the `poynting_z` difference for a
+  layer's absorbed fraction. Patterned operators keep `tvf_fields` for this.
 - Layer thicknesses are often float32-rounded (`0.2` → `0.20000000298`): build `z` grids that must
   align with interfaces/slices from `FieldObservables.interfaces`, not literals.
 

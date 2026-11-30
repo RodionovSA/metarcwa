@@ -72,30 +72,28 @@ def test_cuts_and_points_match_xy_plane():
     cfg = solver.config
     z = torch.tensor([-0.1, 0.25, 0.4], dtype=DT)
     xy = fo.field_xy(z)                                              # [*B, Nz, 6, ny, nx, 2]
-    j = 2
-    y0 = j / cfg.ny * float(solver.model_spec.a2[1])
-    xz = fo.field_xz(y0, z)                                          # [*B, Nz, 6, nx, 2]
-    assert_close(xz, xy[..., j, :, :])
-    i = 5
-    x0 = i / cfg.nx * float(solver.model_spec.a1[0])
-    assert_close(fo.field_yz(x0, z), xy[..., :, i, :])
-    pts = fo.field_points(torch.full_like(z, x0), torch.full_like(z, y0), z)
-    assert_close(pts, torch.stack([xy[..., q, :, j, i, :] for q in range(len(z))], dim=-3))
+    j, i = 2, 5
+    assert_close(fo.field_xz(j, z), xy[..., j, :, :])               # [*B, Nz, 6, nx, 2]
+    assert_close(fo.field_yz(i, z), xy[..., :, i, :])
+    ii, jj = [i, 0, 7], [j, 3, 1]
+    pts = fo.field_points(ii, jj, z)
+    assert_close(pts, torch.stack([xy[..., q, :, jj[q], ii[q], :] for q in range(len(z))], dim=-3))
 
 
 def test_bloch_phase_and_excitation():
     solver, fo = _fo()
     z = torch.tensor([0.25], dtype=DT)
-    x = torch.linspace(0, 1, 11, dtype=DT)
-    with_b = fo.field_xz(0.1, z, x=x)
-    no_b = fo.field_xz(0.1, z, x=x, bloch=False)
-    ls = solver.layersolver
+    with_b = fo.field_xz(1, z)
+    no_b = fo.field_xz(1, z, bloch=False)
+    ls, cfg, spec = solver.layersolver, solver.config, solver.model_spec
+    x = torch.arange(cfg.nx, dtype=DT) / cfg.nx * spec.a1[0]
+    y = 1 / cfg.ny * spec.a2[1]
     k0 = fo._k0(ls.kx.ndim - 1)
     i0 = int(((ls.m_flat == 0) & (ls.n_flat == 0)).nonzero()[0])
-    ph = torch.exp(1j * k0[..., None] * (ls.kx[..., i0, None] * x + ls.ky[..., i0, None] * 0.1))
+    ph = torch.exp(1j * k0[..., None] * (ls.kx[..., i0, None] * x + ls.ky[..., i0, None] * y))
     assert_close(with_b, no_b * ph[..., None, None, :, None])
     a = torch.tensor([0.6, 0.8j], dtype=torch.complex128)
-    assert_close(fo.field_xz(0.1, z, x=x, excitation=a), (with_b * a).sum(-1))
+    assert_close(fo.field_xz(1, z, excitation=a), (with_b * a).sum(-1))
 
 
 def test_pml_total_field_runs_and_hz_continuous():
@@ -108,10 +106,12 @@ def test_pml_total_field_runs_and_hz_continuous():
     assert torch.isfinite(E).all()
 
 
-def test_grid_too_small_raises():
-    _, fo = _fo()
+def test_off_grid_index_raises():
+    solver, fo = _fo()
     with pytest.raises(ValueError):
-        fo.field_xy(0.1, grid=(4, 8))
+        fo.field_xz(solver.config.ny, 0.1)
+    with pytest.raises(ValueError):
+        fo.field_points([0], [0, 1], [0.1, 0.2])
 
 
 def test_unknown_component_raises():

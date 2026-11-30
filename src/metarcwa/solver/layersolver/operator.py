@@ -146,12 +146,16 @@ class ModalOperator:
     source : SourceData or None
         Source data of a patterned layer, kept only under the PML
         scattered-field formulation. ``None`` otherwise.
+    tvf_fields : (torch.Tensor, torch.Tensor) or None
+        TVF tangent field ``(Tx, Ty)``, ``[1, Ny, Nx]``, the factorization of
+        a patterned layer was built from. ``None`` without a factorization.
     """
     lam: torch.Tensor
     W: Block2x2
     V: Block2x2
     thickness: torch.Tensor | None = None
     source: SourceData | None = None
+    tvf_fields: tuple[torch.Tensor, torch.Tensor] | None = None
 
     def smatrix(self, background: Background, left: bool = True) -> Block2x2:
         """Assemble the S-matrix (cheap): boundary matching + propagation.

@@ -398,6 +398,9 @@ class TransferOperator:
     source : SourceData or None
         Source data of the layer, kept only under the PML scattered-field
         formulation. ``None`` otherwise.
+    tvf_fields : (torch.Tensor, torch.Tensor) or None
+        TVF tangent field ``(Tx, Ty)``, ``[1, Ny, Nx]``, the factorization of
+        the layer was built from. ``None`` without a factorization.
     """
     P: Block2x2
     Q: Block2x2
@@ -407,6 +410,7 @@ class TransferOperator:
     gap_background: Background
     thickness: torch.Tensor | None = None
     source: SourceData | None = None
+    tvf_fields: tuple[torch.Tensor, torch.Tensor] | None = None
 
     def smatrix(self, background: Background, left: bool = True) -> Block2x2:
         """Assemble the S-matrix: slice, exponentiate each slice, convert

@@ -1,6 +1,6 @@
 # Field solver — implementation plan
 
-**Status:** phases 0–6 implemented (branch `fieldsolver`); see `docs/fields.md`.
+**Status:** phases 0–7 implemented (branch `fieldsolver`); see `docs/fields.md`.
 
 Goal: `run(prepared, fields=True)` returns a `FieldSolution` that holds enough
 per-element data to evaluate the full E/H field (all six components) anywhere in
@@ -194,6 +194,13 @@ fields. Visualization without a graph is left to the caller (`torch.no_grad()`).
    (gradient of `|E(r0)|²` w.r.t. thickness and a pattern parameter vs finite
    difference); `docs/fields.md`, `examples/fields.ipynb`, CLAUDE.md update.
 
+7. **Grid-only real space + continuous reconstruction.** All real-space output on the
+   model's pattern grid; cuts/points by grid index (interpolation is left to a future
+   visualization module). Operators keep the TVF tangent field; optional
+   `reconstruct="continuous"` sets `E = E_T + D_N / eps` from the factorization's continuous
+   parts. Tests: absorption integral = flux difference in a lossy TVF ridge; `eps Ex`
+   continuous at the edge; no-factorization = Fourier; eig = matexp; scattered = total.
+
 ## Decisions
 
 1. **Prefix storage**: kept inside `run(fields=True)` (prefix `c/d`, affine `e`,
@@ -204,3 +211,5 @@ fields. Visualization without a graph is left to the caller (`torch.no_grad()`).
    deduplicated by offset).
 4. **Gradients**: differentiable by default; whatever requires grad propagates.
    Nothing is detached.
+5. **Real space on the model grid only** (phase 7): no custom grids or off-grid points in the
+   core; interpolation goes to the visualization module.
