@@ -391,7 +391,7 @@ in the half-space mode bases (`scattered_coefficients`), and on the pattern grid
   $$
   PML on one axis: $d\sigma'/d\theta$ per unit length along the periodic axis, for the diffraction order `periodic_order` along it. `polarization_resolved=True` returns the s and p parts separately. Integrated over angles it returns `scattered_power` × cell area (one axis: × cell length along the PML axis). The angular resolution is $\Delta k \sim 2\pi/\text{(region width)}$. The half-space must be lossless; an absorbing half-space raises.
 
-Scattered fields and Jones matrices are cached per face. Fields inside the stack need `FieldSolution` (not implemented).
+Scattered fields and Jones matrices are cached per face. Fields inside the stack, scattered and total, are evaluated by `FieldObservables` ([Fields](fields.md)).
 
 ---
 

@@ -1,222 +1,232 @@
 # Fields inside the stack
 
-`run(prepared, fields=True)` (`Solver.run(fields=True)`) returns a `FieldSolution`;
-`FieldObservables(field_solution)` evaluates E and H anywhere from it. This document
-describes what is stored, how the amplitudes are obtained, and how fields are evaluated
-in each kind of element. Code: `solver/fields.py` (numerics), `observables/fields.py`
-(API), `FieldSolution` / `StackSweep` in `solver/base.py`.
+## Overview
 
-## What is stored
+The composition of [S-matrix algebra](smatrix.md) keeps only the blocks $S_{11}$, $S_{21}$ of the whole stack, which is enough for reflection and transmission but not for the field inside it. This document derives what else has to be kept and how the field is evaluated at any depth $z$: the mode amplitudes between the elements of the stack (a backward sweep over the composition), the field inside each kind of element, the normal components, a reconstruction that removes the Gibbs ringing of $\mathbf E$ at material edges, and the energy observables built on them.
 
-Every element of the stack (`prepared.ops`: incidence, layers, transmission) has its
-S-matrix referenced to the shared vacuum background. Between elements `k` and `k + 1`
-there is therefore a zero-thickness vacuum *gap* `k` (`k = 0..L` for `L` layers). The
-field in gap `k` is fixed by its forward and backward vacuum amplitudes
-`a_plus[k]`, `a_minus[k]`, each `[*B, 2Nh, 2]`.
+Every element (incidence half-space, layers, transmission half-space) has its S-matrix referenced to the vacuum background ("Layer embedded in vacuum" in [S-matrix algebra](smatrix.md)). Between two consecutive elements there is therefore a zero-thickness vacuum *gap*, and the field in it is fixed by two vectors of vacuum amplitudes $c^\pm$. These vectors, together with the prepared layer operators, are all that is needed to evaluate any field afterwards.
 
-`FieldSolution` holds:
-
-| Attribute | Meaning |
-|-----------|---------|
-| `modal` | the `ModalSolution` (`S11`, `S21`, prepared stack, PML scattered data) |
-| `a_plus`, `a_minus` | gap amplitudes, one tensor per gap |
-| `excitation` | incident amplitudes in the incidence-medium mode basis (zero under the scattered formulation) |
-| `reflected`, `transmitted` | outgoing amplitudes in the half-spaces |
-
-The last axis is the excitation: column 0 a unit s-polarized incident wave, column 1 a unit
-p-polarized one (the s/p basis of `polarization.py`, shared with `Observables`). Any
-`(a_s, a_p)` is a linear combination. The amplitudes are a few vectors per gap; together
-with the prepared stack they are everything needed to evaluate any field later. Nothing
-depends on the evaluation point.
+---
 
 ## Gap amplitudes
 
-`_compose(prepared, keep=True)` keeps, while it star-composes the stack, the prefixes
-`P_k = E_0 ⋆ … ⋆ E_k` (only `S21`, `S22`, `e_R`) and the elements `E_k` (only `S11`, `S12`,
-`e_L`). With `c_inc` the incident amplitudes:
+Number the elements $0$ (incidence) to $L + 1$ (transmission), and the gaps $k = 0, \dots, L$, gap $k$ lying between elements $k$ and $k + 1$. With the convention of [S-matrix algebra](smatrix.md) and the affine form of [PML](PML.md) (sources $e = 0$ outside the scattered-field formulation), element $k$ relates the amplitudes of the gaps on its two sides:
 
-```
-a_plus[k]  = P_k.c c_inc + P_k.d a_minus[k] + e_R(P_k)
-a_minus[k] = E_{k+1}.a a_plus[k] + E_{k+1}.b a_minus[k+1] + e_L(E_{k+1})
-```
+$$
+\begin{align}
+\begin{pmatrix} c_{k-1}^- \\ c_k^+ \end{pmatrix} = S^{(k)} \begin{pmatrix} c_{k-1}^+ \\ c_k^- \end{pmatrix} + \begin{pmatrix} e_L^{(k)} \\ e_R^{(k)} \end{pmatrix},
+\end{align}
+$$
 
-with nothing incoming from the right of the last element. Eliminating `a_minus[k]` gives
+where $c_{-1}^+ = c_\text{inc}$ is the incident wave and $c_{L+1}^- = 0$ (nothing comes back from the transmission side). The prefix $P^{(k)} = S^{(0)} \star \cdots \star S^{(k)}$ maps $(c_\text{inc}, c_k^-)$ to $(c_{-1}^-, c_k^+)$, so at gap $k$:
 
-```
-a_plus[k] = (I − P_k.d E_{k+1}.a)^{-1} (P_k.c c_inc + e_R(P_k) + P_k.d (E_{k+1}.b a_minus[k+1] + e_L(E_{k+1})))
-```
+$$
+\begin{align}
+c_k^+ &= P_{21}^{(k)} c_\text{inc} + P_{22}^{(k)} c_k^- + e_R(P^{(k)}), \\
+c_k^- &= S_{11}^{(k+1)} c_k^+ + S_{12}^{(k+1)} c_{k+1}^- + e_L^{(k+1)}.
+\end{align}
+$$
 
-swept from the transmission side to the incidence side (`gap_amplitudes`). This is not
-autograd backpropagation: `a_minus[k]` is light reflected by everything to the right of
-gap `k`, which a single left-to-right sweep cannot know. Only vectors travel backward, one
-`2Nh` solve per gap, and no transmission block is inverted. Propagating a transfer matrix
-forward from `c_inc` instead would be unstable for evanescent harmonics.
+Eliminating $c_k^-$:
 
-## Inside an element
+$$
+\begin{align}
+c_k^+ = \bigl(I - P_{22}^{(k)} S_{11}^{(k+1)}\bigr)^{-1} \Bigl[ P_{21}^{(k)} c_\text{inc} + e_R(P^{(k)}) + P_{22}^{(k)} \bigl( S_{12}^{(k+1)} c_{k+1}^- + e_L^{(k+1)} \bigr) \Bigr].
+\end{align}
+$$
 
-The tangential field `psi = (Sx, Sy, Ux, Uy)` on the two faces of element `k` is the
-vacuum field of gaps `k − 1` and `k`, `psi = [W0 (a+ + a−); V0 (a+ − a−)]`.
+Eqs. (4) and (3) are swept from $k = L$ down to $k = 0$. The backward direction is forced by the physics: $c_k^-$ is the light returned by everything to the right of gap $k$, which the left-to-right composition does not know yet. The sweep is not autograd backpropagation; only vectors travel back, one $2N_h$ solve per gap. The matrix inverted in Eq. (4) is the Fabry–Pérot denominator of the star product $P^{(k)} \star S^{(k+1)}$ that the composition evaluates anyway, and all blocks are $O(1)$, so the sweep has the stability of the S-matrix itself. No transmission block is inverted; propagating a transfer matrix forward from $c_\text{inc}$ instead would overflow for evanescent harmonics.
 
-**Eigenmode elements** (homogeneous layers, `modesolver="eig"`, half-spaces).
-`Phi^{-1} (s, u) = ((W^{-1} s + V^{-1} u)/2, (W^{-1} s − V^{-1} u)/2)` with
-`Phi = [[W, W], [V, −V]]`. The forward amplitude `b+` is read on the left face and the backward
-amplitude `b−` on the right face (`modal_coefficients`), so
+The tangential field in gap $k$ is
 
-```
-psi(z) = [W (b+ X+ + b− X−); V (b+ X+ − b− X−)],   X+ = e^{lam k0 z},  X− = e^{−lam k0 (z − d)}
-```
+$$
+\begin{align}
+\psi_k = \Phi_0 \begin{pmatrix} c_k^+ \\ c_k^- \end{pmatrix}, \qquad \Phi_0 = \begin{pmatrix} W_0 & W_0 \\ V_0 & -V_0 \end{pmatrix},
+\end{align}
+$$
 
-has every exponential bounded by 1. The result is exact for any thickness.
-`LayerOperator.transfer` (`Phi D Phi^{-1}`) is not used because it grows exponentially in
-thick evanescent layers. In the half-spaces both amplitudes are referenced to the interface,
-and a wave that is absent (no incident wave below, nothing coming back up from the
-transmission side) is dropped, not multiplied by zero.
+and $\psi_{k-1}$, $\psi_k$ are the fields on the left and right faces of element $k$.
 
-**Matrix-exponential layers** (`modesolver="matexp"`). There is no eigenbasis, so the layer
-is treated as the sub-stack of its `n` identical gap-medium slices (the same `n` as
-`TransferOperator.smatrix`). The slice S-matrix is rebuilt once (one `expm`). The incoming
-gap-medium amplitudes are taken from the faces, and `gap_amplitudes` over the prefixes
-`S^{⋆j}` gives the fields on all slice boundaries (`transfer_slices`). Inside slice `j`,
-`psi(z) = expm(A k0 δ) psi(j h)` with `δ = z − j h ≤ h`, bounded by the slicing exponent
-budget (`transfer_field`). There is one `expm` per distinct offset `δ`, so a `z` grid aligned
-with the slices needs only a few. Any `z` is allowed.
+---
 
-**Normal components** (`longitudinal`, `docs/rcwa_core.md` Eqs. 33–34):
+## Field inside an element
 
-```
-Sz = j [[eps]]^{-1} (Ky Ux − Kx Uy),     Uz = j (Ky Sx − Kx Sy)
-```
+### Eigenmode elements
 
-with the stretched `K̃` under a PML. For a patterned layer `[[eps]]` is rebuilt from the
-model (`LayerSolver.eps_grid`, the grid the operators were built from) and its LU is cached.
-Under the scattered formulation it is `op.source.eps_conv`. The LU is factorized after the
-batch dims are added: `torch.linalg.lu_solve` returns wrong results for LU factors that were
-reshaped afterwards (column-major strides).
+For a layer with modes $(\Lambda^{1/2}, W, V)$ and thickness $d$ (homogeneous layers, patterned layers under `modesolver="eig"`), Eq. (6) of [Eigenvalue problem](eigenproblem.md) references both amplitudes to $z = 0$; the backward factor $e^{-\Lambda^{1/2} k_0 z}$ then grows across a thick evanescent layer. Referencing the backward amplitude to the right face instead,
 
-## Evaluation and caching
+$$
+\begin{align}
+\psi(z) = \Phi \begin{pmatrix} e^{\Lambda^{1/2} k_0 z} & 0 \\ 0 & e^{-\Lambda^{1/2} k_0 (z - d)} \end{pmatrix} \begin{pmatrix} b^+ \\ b^- \end{pmatrix}, \qquad 0 \le z \le d,
+\end{align}
+$$
 
-`FieldObservables.fourier(z, components, which)` groups the absolute depths by element
-(`interfaces`: `z = 0` at the top of the first layer, cumulative thicknesses below; a depth
-on an interface belongs to the element below it). The `z`-independent data of each element
-is computed on first use and cached: `b±`, slice-boundary fields, the `[[eps]]` LU and the
-source terms. All depths of an element are then evaluated in one batched call. The result is
-`[*B, Nz, C, Nh, 2]`.
+each amplitude is read on the face it is referenced to:
 
-Real space is always the pattern grid `(Config.ny, Config.nx)` of the model; nothing is
-interpolated (that belongs to visualization). Pixel `(j, i)` is at
-`r = (i/nx) a1 + (j/ny) a2`, the pattern-grid convention. Cuts and points are given by grid
-indices; `z` can be any depth.
+$$
+\begin{align}
+b^+ = \bigl[\Phi^{-1}\psi_{k-1}\bigr]^+, \qquad b^- = \bigl[\Phi^{-1}\psi_k\bigr]^-,
+\end{align}
+$$
 
-| Method | Projection | Shape |
-|--------|------------|-------|
-| `field_xy(z)` | `ifft2` | `[*B, Nz, C, ny, nx, 2]` |
-| `field_xz(j, z)`, `field_yz(i, z)` | grid row `j` / column `i`, direct sum over harmonics | `[*B, Nz, C, nx \| ny, 2]` |
-| `field_points(i, j, z)` | pixel `(j[p], i[p])` at depth `z[p]` | `[*B, Np, C, 2]` |
+with $\Phi^{-1}(s, u) = \tfrac12\bigl(W^{-1}s + V^{-1}u,\; W^{-1}s - V^{-1}u\bigr)$. With the branch convention $\mathrm{Re}\,\lambda \le 0$ ([S-matrix algebra](smatrix.md)) both exponentials in Eq. (6) are bounded by $1$ on $[0, d]$, so the field is exact for any thickness; the layer transfer matrix $\Phi\,e^{\pm\Lambda^{1/2}k_0 z}\,\Phi^{-1}$ is never formed. In the half-spaces both amplitudes are referenced to the interface, and an absent wave (no incident wave on the transmission side, none under the scattered formulation) is dropped rather than multiplied by zero.
 
-`bloch=False` omits the Bloch factor of the specular harmonic.
-`excitation=(a_s, a_p)` contracts the last axis. `components` accepts names or the groups
-`"all"`, `"E"`, `"H"`, `"tangential"`. `Ez` is computed only when it is requested.
+### Matrix-exponential layers
 
-### `reconstruct="continuous"`
+A `modesolver="matexp"` layer has no eigenbasis. It is the sub-stack of its $n$ identical slices of thickness $h = d/n$, each with the S-matrix $S_h$ referenced to the gap medium $\Phi_g$ ([Matrix exponential](matrixexp.md), same $n$). The incoming gap-medium amplitudes are read on the faces, $a_0^+ = [\Phi_g^{-1}\psi_{k-1}]^+$ and $a_n^- = [\Phi_g^{-1}\psi_k]^-$, and Eq. (4) over the prefixes $S_h^{\star j}$, with $a_0^+$ in place of $c_\text{inc}$ and $a_n^-$ in place of zero, gives the amplitudes $a_j^\pm$ on every slice boundary. Inside slice $j$:
 
-With a TVF factorization the solver's in-plane relation is
+$$
+\begin{align}
+\psi(jh + \delta) = e^{A k_0 \delta}\, \Phi_g \begin{pmatrix} a_j^+ \\ a_j^- \end{pmatrix}, \qquad 0 \le \delta < h,
+\end{align}
+$$
 
-```
-D = [[eps]] E − ([[eps]] − [[1/eps]]^{-1}) [[N N^H]] E,   [[N N^H]] = [[Axx, −Axy], [−Ayx, Ayy]]
-```
+with $A = \bigl(\begin{smallmatrix} 0 & P \\ Q & 0 \end{smallmatrix}\bigr)$. The exponent stays within the slicing budget of [Matrix exponential](matrixexp.md). One matrix exponential is needed per distinct offset $\delta$, so a $z$ grid aligned with the slices costs only a few.
 
-(`compute_A` / `compute_Qfact`). The normal component of `E` jumps at a material edge, so
-the truncated Fourier sum of `Ex`, `Ey` rings there (`reconstruct="fourier"`, the default).
-`"continuous"` takes the harmonics of the two parts that are continuous across edges,
+### Normal components
 
-```
-E_T = E − [[N N^H]] E,     D_N = [[1/eps]]^{-1} [[N N^H]] E
-```
+$[S_z]$ and $[U_z]$ follow from the tangential field (Eqs. (33)–(34) of [RCWA Core](rcwa_core.md)):
 
-(`continuous_parts`), sums those, and sets `E(r) = E_T(r) + D_N(r) / eps(r)` pixelwise. The
-operators keep the TVF tangent field they were built from (`tvf_fields`); the projector and
-the `[[1/eps]]` LU are cached per layer. Only `Ex`, `Ey` in factorized layers change; `Ez`
-(tangential to vertical walls), `H`, and every other element are the Fourier sums. Under the
-scattered formulation the split is applied to the total field (`D_N` of the scattered part
-alone jumps). The background is split in the frame of its own in-plane wavevector, where it
-is the single `(0, 0)` harmonic, and put back with its exact phase, so the reconstruction
-adds no plane-wave truncation error for any tilt (its grid harmonics would ring from the
-phase jump at the cell boundary along a PML axis: about 1% of the incident amplitude in the
-whole layer at `m = 40`). Without tilt along a PML axis this equals splitting the total
-harmonics. What remains is the solver's own: the TVF part of the source uses the grid
-harmonics of `exp(j k∥·r)` (`layer_source`). `field_xy`, the cuts, `field_points`, `intensity` and
-`absorption_map` accept it.
+$$
+\begin{align}
+[S_z] = j[[\varepsilon]]^{-1}\bigl(\tilde K_y[U_x] - \tilde K_x[U_y]\bigr), \qquad [U_z] = j\bigl(\tilde K_y[S_x] - \tilde K_x[S_y]\bigr),
+\end{align}
+$$
 
-Derived quantities, normalized to the incident flux (a unit-amplitude wave):
+with the stretched $\tilde K$ under a PML ([PML](PML.md)). $[[\varepsilon]]$ is the Laurent matrix of the grid the layer operators were built from: $E_z$ is tangential to the vertical walls, so no factorization applies to it.
 
-- `poynting_z(z)`: cell-averaged z-flux through each plane (Parseval). Below the stack this
-  is `T`; above a lossless stack it is `1 − R`.
-- `intensity(z)`: `|E|²` on the grid.
-- `absorption_map(z)`: `(k0/2) Im(eps) |E|²` on the pattern grid (units 1/length). Its `z`
-  integral, cell-averaged, is the absorbed fraction.
+---
 
-**Absorbed fraction of a layer: use the flux difference.** `poynting_z(z_top) −
-poynting_z(z_bottom)` equals the absorption of the truncated system at any `Nh`, because it
-uses only the tangential fields. The `z` integral of `absorption_map` agrees with it only
-when the operator is the Laurent `[[eps]]`: the cell average of `Im(eps) |E|²` is then
-`E^H [[Im eps]] E`, the term in the truncated Poynting theorem. With a factorization (TVF)
-the solver's operator is not `[[eps]]`. The map multiplies `Im(eps)` by the truncated
-Fourier series of `E`, and the normal component of `E` jumps where `Im(eps)` jumps, so it
-rings (Gibbs) at the edges. Example: a lossy 1D ridge (`eps = 4 + 0.5j`, fill 0.5), TVF,
-p-polarization. The volume integral is 10% / 5% / 2.6% above the flux difference at
-`m = 5 / 10 / 20`. Under the Laurent rule they agree to 1e-6. s-polarization (`E` parallel to
-the edges) is barely affected.
+## Continuous reconstruction
 
-The same applies to `E` maps inside patterned layers under a factorization. The tangential
-`E` and `H`, and `D_n`, are continuous and converge; the Fourier sum of the normal component
-of `E` near material edges converges as `O(1/Nh)`. `reconstruct="continuous"` (below) removes
-this: on the same ridge the volume integral matches the flux difference to 0.3% / 0.005% /
-0.002% at `m = 5 / 10 / 20`, and the jump of `eps Ex` across the edge drops from 55% to 2%.
+The harmonics $[S_x]$, $[S_y]$ converge quickly under a factorization, but their Fourier sum in real space does not: the component of $\mathbf E$ normal to a material edge jumps there, and its truncated series rings with an $O(1/N_h)$ error near the edge. The pair that is continuous everywhere is $(E_t, D_N)$ of [Factorization rules](factorization.md). With the normal $\mathbf N = (-T_y^*, T_x^*)$ of Eq. (4) there, the solver's relation (Eq. (13) there) is
 
-Everything is differentiable: nothing is detached, so gradients flow to any input that
-requires grad (thickness, pattern, permittivity parameters).
+$$
+\begin{align}
+\begin{pmatrix} [D_x] \\ [D_y] \end{pmatrix} = \bigl([[\varepsilon]] - \Delta\,\mathcal N\bigr) \begin{pmatrix} [S_x] \\ [S_y] \end{pmatrix}, \qquad
+\mathcal N = [[\mathbf N^* \mathbf N^\mathsf{T}]] = \begin{pmatrix} [[|T_y|^2]] & -[[T_x^*T_y]] \\ -[[T_xT_y^*]] & [[|T_x|^2]] \end{pmatrix},
+\end{align}
+$$
 
-## PML scattered-field formulation
+$\mathcal N$ being the Fourier form of the projection onto the normal. Since $\Delta = [[\varepsilon]] - [[\varepsilon^{-1}]]^{-1}$, Eq. (10) splits into the Laurent product of the tangential part and the inverse-rule product of the normal part:
 
-The amplitudes are those of the scattered field (`c_inc = 0`; the `AffineS` sources are
-carried by the sweep). Inside a patterned layer the scattered field also has the part driven
-by the source `f(z) = f_fwd e^{mu z̃} + f_bwd e^{−mu (z̃ − d̃)}` (`docs/PML.md`):
+$$
+\begin{align}
+[\mathbf D] = [[\varepsilon]]\,[\mathbf E_T] + [\mathbf D_N], \qquad
+[\mathbf E_T] = (I - \mathcal N)\begin{pmatrix} [S_x] \\ [S_y] \end{pmatrix}, \qquad
+[\mathbf D_N] = [[\varepsilon^{-1}]]^{-1}\,\mathcal N \begin{pmatrix} [S_x] \\ [S_y] \end{pmatrix}.
+\end{align}
+$$
 
-- eigenmode layers: with `(g+, g−) = Phi^{-1} f`, the particular solution with nothing
-  incoming, `c+ = ∫_0^z̃ e^{lam (z̃−t)} g+(t) dt`, `c− = −∫_z̃^d̃ e^{lam (t−z̃)} g−(t) dt`,
-  in closed form with `exp_integral` (`modal_particular`);
-- matrix-exponential layers: affine slices (`_affine_slice`), slice `j` emitting the forward
-  terms times `e^{mu k0 j h}` and the backward ones times `e^{mu k0 (n−1−j) h}`. Inside a
-  slice the augmented `expm([[A, f], [0, Γ]] k0 δ)` adds the driven part.
+$\mathbf E_T$ (in-plane $\mathbf E$ along the edges) and $\mathbf D_N$ (normal $\mathbf D$) are continuous, so their Fourier sums converge without ringing, and the in-plane field is rebuilt pixelwise:
 
-`Sz` of the scattered field subtracts the source:
-`Sz = [[eps]]^{-1} (j (Ky Ux − Kx Uy) − [[Δε]] E_inc,z)`, where `[[Δε]] E_inc,z = g E_inc,z` and
-`g` holds the harmonics of `Δε exp(j k∥·r)` (`SourceTerms.g`).
+$$
+\begin{align}
+\mathbf E_\parallel(\mathbf r) = \mathbf E_T(\mathbf r) + \frac{\mathbf D_N(\mathbf r)}{\varepsilon(\mathbf r)}.
+\end{align}
+$$
 
-`which="total"` (default) adds the background field (`BackgroundField.waves`, a plane wave
-per layer), `"scattered"` / `"background"` return one part. In real space the background is
-evaluated exactly. In `fourier` it is represented by the grid harmonics of `exp(j k∥·r)`,
-which is exact when the incident wave has no tilt along a PML axis. At normal incidence, or
-with a tilt along the periodic axis only, the total field equals the one of
-`pml_formulation="total"` to round-off.
+Only $E_x$, $E_y$ of factorized layers change; $E_z$, $\mathbf H$ and all other elements are plain Fourier sums.
 
-## Validation (`tests/fields/`)
+**Scattered formulation.** The continuity of $\mathbf D_N$ holds for the total field, not for $\mathbf E_s$ alone (the same reason the source carries $Q_\text{fact}$, [PML](PML.md)), so Eq. (11) is applied to $\mathbf E_s + \mathbf E_\text{inc}$. Along a PML axis the harmonics carry no Bloch phase, so the plane wave $\mathbf E_\text{inc}\,e^{j\mathbf k_\parallel\cdot\mathbf r}$ is not a finite sum of them: its grid series rings from the phase jump at the cell boundary (about $1\%$ of $|\mathbf E_\text{inc}|$ inside the cell at $m = 40$). The Toeplitz matrices in Eq. (11) depend only on index differences, however, so in the frame of $\mathbf k_\parallel$ the plane wave is the single harmonic $(0, 0)$. Eq. (11) is applied to it there and the result multiplied by the exact $e^{j\mathbf k_\parallel\cdot\mathbf r}$; with $\mathbf k_\parallel$ along periodic axes only this equals splitting the total harmonics.
 
-- Gap amplitudes: tangential continuity at every face (through `op.transfer` for thin
-  layers), flux conservation, outgoing amplitudes = Jones matrices of `Observables`.
-- Eigenmode interior: 1D TMM (incl. frustrated TIR through a thick evanescent gap),
-  continuity between elements, batched `z` = single `z`.
-- Normal components: `∇·E = 0` in homogeneous regions, `∇·H = 0` everywhere, continuity of
-  `[[eps]] Ez` and `Hz`.
-- Matrix exponential: agrees with eig (periodic and PML) and does not depend on the slice
-  count; aligned grids reuse offsets.
-- Scattered formulation: total = total formulation, faces = `Observables.scattered_coefficients`,
-  the source ODE `dpsi/dz̃ = A psi + f` holds inside the ridge, continuity under tilt along the
-  PML axis.
-- Continuous reconstruction: absorption integral = flux difference in a lossy TVF ridge,
-  `eps Ex` continuous across the edge, equal to `"fourier"` without a factorization, eig =
-  matexp, scattered = total formulation; under tilt along a PML axis it agrees with
-  `"fourier"` away from the edges (2e-3 at `m = 40`, 8e-3 with the background's grid
-  harmonics); cuts and points = rows / pixels of `field_xy`.
-- Derived: flux = `T` / `1 − R`; absorption integrates to `1 − R − T`; autograd gradients of
-  `|E(r0)|²` with respect to width and thickness match finite differences (eig and matexp).
+**Accuracy.** Lossy ridge, $\varepsilon = 4 + 0.5j$, fill $0.5$, TVF, p-polarization ($\mathbf E$ normal to the edges); absorbed fraction of the layer from Eq. (16), relative error against the flux difference (see "Energy"):
+
+| $m$ | 5 | 10 | 20 |
+|---|---|---|---|
+| Fourier sum | $10\%$ | $5\%$ | $2.6\%$ |
+| Eq. (12) | $0.3\%$ | $5\times10^{-5}$ | $1.5\times10^{-5}$ |
+
+The jump of $\varepsilon E_x$ across the edge ($m = 10$) drops from $55\%$ to $2.4\%$ of its maximum. Under a PML-axis tilt ($\theta = 0.3$) the frame change of the background takes the error of $\mathbf E$ away from the edges from $8\times10^{-3}$ to $5\times10^{-4}$ at $m = 40$, the level of normal incidence. What remains there is the solver's own: the TVF part of the source uses the grid harmonics of $e^{j\mathbf k_\parallel\cdot\mathbf r}$.
+
+---
+
+## Scattered-field formulation
+
+Under the PML scattered-field formulation ([PML](PML.md)) the amplitudes are those of the scattered field: $c_\text{inc} = 0$ and the layer sources enter Eq. (4) through $e_L$, $e_R$. Inside a patterned layer the field also has the part driven by the source $f(\tilde z)$ of $\partial_{\tilde z}\psi = A\psi + f$. In an eigenmode layer, with $(g^+, g^-) = \Phi^{-1}f$ and nothing incoming, it adds to Eq. (6) the amplitudes
+
+$$
+\begin{align}
+b_p^+(\tilde z) = \int_0^{\tilde z} e^{\lambda(\tilde z - t)}\,g^+(t)\,dt, \qquad
+b_p^-(\tilde z) = -\int_{\tilde z}^{\tilde d} e^{\lambda(t - \tilde z)}\,g^-(t)\,dt,
+\end{align}
+$$
+
+evaluated in closed form with the bounded integral $I(a, b)$ of [PML](PML.md). In a matrix-exponential layer the slices are affine (slice $j$ carries the source of slice $0$ times its phase), and Eq. (8) is replaced by the augmented exponential of [PML](PML.md). The normal component subtracts the source $F_z = [[\Delta\varepsilon\,E_{\text{inc},z}]]$:
+
+$$
+\begin{align}
+[S_z] = [[\varepsilon]]^{-1}\Bigl( j\bigl(\tilde K_y[U_x] - \tilde K_x[U_y]\bigr) - F_z \Bigr).
+\end{align}
+$$
+
+The total field adds the background solution (one plane wave per layer, exact in real space). The harmonics returned by `fourier` represent it by its grid series, exact unless the incident wave is tilted along a PML axis. At normal incidence, or with a tilt along the periodic axis only, the total field equals the one of `pml_formulation="total"` to round-off.
+
+---
+
+## Energy
+
+The cell-averaged $z$-flux through a plane follows from the harmonics by Parseval, normalized to the incident flux $I_\text{inc}$:
+
+$$
+\begin{align}
+\bar S_z(z) = \frac{1}{2 I_\text{inc}}\,\mathrm{Im} \sum_{m,n} \bigl( S_{x,mn} U_{y,mn}^* - S_{y,mn} U_{x,mn}^* \bigr).
+\end{align}
+$$
+
+It equals $T$ below the stack and $1 - R$ above a lossless one. The absorbed power density is
+
+$$
+\begin{align}
+p(\mathbf r, z) = \frac{k_0}{2 I_\text{inc}}\,\mathrm{Im}\,\varepsilon(\mathbf r)\,|\mathbf E(\mathbf r, z)|^2,
+\end{align}
+$$
+
+and the cell average of its $z$ integral over a layer is the absorbed fraction. The flux uses only tangential components, so the difference of Eq. (15) between the faces of a layer converges like $R$ and $T$. Under the Laurent rule the cell average of Eq. (16) is $[\mathbf S]^H[[\mathrm{Im}\,\varepsilon]][\mathbf S]$ ($[\mathbf S]$ the stacked $[S_x]$, $[S_y]$, $[S_z]$), the term of the truncated Poynting theorem, and the two agree at any $N_h$. Under a factorization they do not: Eq. (16) multiplies the jump of $\mathrm{Im}\,\varepsilon$ by the ringing normal $\mathbf E$, and Eq. (12) is needed (table above).
+
+---
+
+## Validation
+
+Tests in `tests/fields/`, `float64`:
+
+| Check | Agreement |
+|---|---|
+| Gap amplitudes: tangential continuity at every face, flux conservation, outgoing waves = Jones matrices of `Observables` | round-off |
+| Eigenmode interior vs 1D transfer-matrix method, incl. frustrated TIR through a thick evanescent gap | $10^{-6}$ (limited by `grazing_eps_reg`) |
+| $\nabla\cdot\mathbf E = 0$ in homogeneous regions, $\nabla\cdot\mathbf H = 0$, continuity of $[[\varepsilon]][S_z]$ and $[U_z]$ | round-off |
+| Matrix exponential vs eigenmodes (periodic and PML); independence of the slice count | $10^{-6}$ |
+| Scattered formulation: total vs `pml_formulation="total"` (normal, periodic-axis tilt); faces vs `scattered_coefficients`; source ODE inside the ridge | $10^{-7}$ |
+| Flux vs $T$, $1 - R$; integral of Eq. (16) vs $1 - R - T$ (homogeneous lossy film) | $10^{-6}$ |
+| Continuous reconstruction: Eq. (16) vs flux difference (lossy TVF ridge), $\varepsilon E_x$ continuity, eig vs matexp, scattered vs total, PML-axis tilt | see "Accuracy" |
+| Autograd gradient of $|\mathbf E(\mathbf r_0)|^2$ w.r.t. width and thickness vs central differences (eig, matexp) | $10^{-4}$ |
+
+---
+
+## Implementation
+
+Numerics in `src/metarcwa/solver/fields.py`, API in `src/metarcwa/observables/fields.py`.
+
+`run(prepared, fields=True)` composes the stack once and keeps, besides $S_{11}$, $S_{21}$, the blocks Eq. (4) needs: $P_{21}^{(k)}$, $P_{22}^{(k)}$, $e_R(P^{(k)})$ of the prefixes and $S_{11}^{(k)}$, $S_{12}^{(k)}$, $e_L^{(k)}$ of the elements (`_compose(keep=True)` → `StackSweep`). `gap_amplitudes` runs the sweep and returns a `FieldSolution`:
+
+| Attribute | Content |
+|---|---|
+| `modal` | the `ModalSolution` |
+| `a_plus`, `a_minus` | $c_k^\pm$, one `[*B, 2Nh, 2]` tensor per gap |
+| `excitation` | $c_\text{inc}$ (zero under the scattered formulation) |
+| `reflected`, `transmitted` | outgoing half-space amplitudes |
+
+The last axis is the excitation: unit s- and p-polarized incident waves (the basis of `Observables`). Interior fields: `modal_coefficients` / `modal_field` (Eqs. (6)–(7)), `modal_particular` (Eq. (13)), `transfer_slices` / `transfer_field` (Eq. (8)), `longitudinal` (Eqs. (9), (14)), `normal_projector` / `continuous_parts` (Eqs. (10)–(11)). Patterned-layer operators keep the TVF field `tvf_fields` they were built from.
+
+`FieldObservables(field_solution)` (a subclass of `Observables`) takes absolute depths, $z = 0$ at the top of the first layer (`interfaces`), groups them by element and evaluates each element in one batched call. The $z$-independent data of an element ($b^\pm$, slice-boundary fields, LU factors of $[[\varepsilon]]$ and $[[\varepsilon^{-1}]]$, source terms) is computed on first use and cached. Real space is the pattern grid of the model only, pixel $(j, i)$ at $\mathbf r = (i/n_x)\,\mathbf a_1 + (j/n_y)\,\mathbf a_2$; any interpolation is left to visualization.
+
+| Method | Result | Shape |
+|---|---|---|
+| `fourier(z, components, which)` | harmonics | `[*B, Nz, C, Nh, 2]` |
+| `field_xy(z)` | full planes, `ifft2` | `[*B, Nz, C, ny, nx, 2]` |
+| `field_xz(j, z)`, `field_yz(i, z)` | grid row / column, direct sum | `[*B, Nz, C, nx \| ny, 2]` |
+| `field_points(i, j, z)` | pixel $(j_p, i_p)$ at depth $z_p$ | `[*B, Np, C, 2]` |
+| `poynting_z(z)` | Eq. (15) | `[*B, Nz, 2]` |
+| `intensity(z)`, `absorption_map(z)` | $|\mathbf E|^2$, Eq. (16) | `[*B, Nz, ny, nx, 2]` |
+
+Common arguments: `components` (`Ex` … `Hz`, or `"E"`, `"H"`, `"tangential"`, `"all"`; $\mathbf H$ is the normalized $U$), `which` (`"total"`, `"scattered"`, `"background"`), `excitation=(a_s, a_p)` (contracts the last axis), `bloch` (Bloch factor of the specular harmonic), `reconstruct` (`"fourier"` or `"continuous"`, Eq. (12)). Nothing is detached: gradients flow to thickness, pattern and permittivity parameters.

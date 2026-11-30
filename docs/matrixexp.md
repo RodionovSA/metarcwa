@@ -237,7 +237,7 @@ def smatrix(self, background):
 
 The snippet omits two pieces covered in "Accuracy and conditioning": `slice_count`'s odd-`n` nudge, and `star_power`'s magnitude check on each intermediate. The mirror trick used for `S_out` is also derived there.
 
-`TransferOperator` is the `LayerOperator` implementation for this path (`ModalOperator` is the other, for `"eig"`). It carries `P`, `Q`, the harmonic count, a detached `lam_bound`, `Config`, `gap_background`, and `thickness`. `transfer(background, z)` — the propagator $\psi(0)\to\psi(z)$ for interior-field evaluation — is `transfer_matrix` applied directly with no slicing and no gap-medium embedding, since it returns a field-basis propagator rather than an S-matrix. It's meant for single-depth evaluation, not cascading; large $z$ hits the same conditioning limits as an unsliced `smatrix()`.
+`TransferOperator` is the `LayerOperator` implementation for this path (`ModalOperator` is the other, for `"eig"`). It carries `P`, `Q`, the harmonic count, a detached `lam_bound`, `Config`, `gap_background`, `thickness`, and the TVF field `tvf_fields` used by [Fields](fields.md). `transfer(background, z)` — the propagator $\psi(0)\to\psi(z)$ — is `transfer_matrix` applied directly with no slicing and no gap-medium embedding, since it returns a field-basis propagator rather than an S-matrix; large $z$ hits the same conditioning limits as an unsliced `smatrix()`. Interior fields do not use it: they treat the layer as the sub-stack of its slices and exponentiate only within one slice ([Fields](fields.md)).
 
 ---
 
@@ -263,4 +263,3 @@ This table predates `Config.matexp_gap` (still vacuum embedding). The `compare_s
 - **`float32` accuracy is dominated by sub-slab resonance conditioning, not the exponent budget** — see "Accuracy and conditioning". `Config.matexp_gap` addresses this; `"max"` measured at `eig`/`float32` parity on the one structure tested. Prefer `float64` for tight-tolerance validation.
 - **`Solver.run()` is no longer cheap** under `modesolver="matexp"` — a thickness sweep or a single-layer optimization step now pays one (sliced) matrix exponential per evaluation, instead of reusing a cached eigendecomposition and only re-cascading star products.
 - **Peak memory is higher** (~2.3× measured above) — the $4N_h\times4N_h$ system matrix, densified once per slice-exponentiation, dominates.
-- **`transfer()` is not yet wired into `Observables`** — the primitive exists and is cross-validated against the eig path's own `transfer()` (`tests/solver/test_matexpsolver.py::TestFieldParity`), but interior-field reconstruction itself is future work (`FieldSolution` in `solver/base.py`, currently unimplemented).
