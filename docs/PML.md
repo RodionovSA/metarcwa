@@ -419,8 +419,8 @@ In the fmmax comparison both codes use the same pixels and the same sampled $s_x
 
 - Rectangular lattices only.
 - Isotropic media only, as for the solver in general. A uniaxial PML material (as in fmmax) would need anisotropic and magnetic media.
-- Under a PML `Observables` defines only the specular order $(0,0)$; fields inside the stack need `FieldSolution`.
-- Embedded sources (e.g. dipoles) are not supported; they would reuse the source-vector machinery but need `FieldSolution`.
+- Under a PML `Observables` defines only the specular order $(0,0)$.
+- Embedded sources (e.g. dipoles) are not supported; they would reuse the source-vector machinery and the gap sweep of [Fields](fields.md).
 - The Hugonin–Lalanne nonlinear coordinate map is not available as a profile.
 - No comparison with an analytic isolated scatterer (Mie theory) yet.
 
