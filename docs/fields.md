@@ -123,6 +123,22 @@ Derived quantities, normalized to the incident flux (a unit-amplitude wave):
 - `absorption_map(z)`: `(k0/2) Im(eps) |E|²` on the pattern grid (units 1/length). Its `z`
   integral, cell-averaged, is the absorbed fraction.
 
+**Absorbed fraction of a layer: use the flux difference.** `poynting_z(z_top) −
+poynting_z(z_bottom)` equals the absorption of the truncated system at any `Nh`, because it
+uses only the tangential fields. The `z` integral of `absorption_map` agrees with it only
+when the operator is the Laurent `[[eps]]`: the cell average of `Im(eps) |E|²` is then
+`E^H [[Im eps]] E`, the term in the truncated Poynting theorem. With a factorization (TVF)
+the solver's operator is not `[[eps]]`. The map multiplies `Im(eps)` by the truncated
+Fourier series of `E`, and the normal component of `E` jumps where `Im(eps)` jumps, so it
+rings (Gibbs) at the edges. Example: a lossy 1D ridge (`eps = 4 + 0.5j`, fill 0.5), TVF,
+p-polarization. The volume integral is 10% / 5% / 2.6% above the flux difference at
+`m = 5 / 10 / 20`. Under the Laurent rule they agree to 1e-6. s-polarization (`E` parallel to
+the edges) is barely affected.
+
+The same applies to `E` maps inside patterned layers under a factorization. The tangential
+`E` and `H`, and `D_n = [[eps]] E_n`, are continuous and converge. The normal component of
+`E` near material edges converges as `O(1/Nh)`.
+
 Everything is differentiable: nothing is detached, so gradients flow to any input that
 requires grad (thickness, pattern, permittivity parameters).
 
