@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch.testing import assert_close
 
-from metarcwa import FieldObservables, Lattice, Layer, Model, Solver, Source, Stack
+from metarcwa import FieldObservables, Lattice, Layer, Model, PML, Solver, Source, Stack
 from metarcwa.solver.config import Factorization
 from tests.fields.common import DT, make_config, make_model, medium, ridge
 
@@ -94,3 +94,25 @@ def test_scattered_formulation(phi):
     parts = (sca.field_xz(1, z, which="scattered", reconstruct="continuous")
              + sca.field_xz(1, z, which="background", reconstruct="continuous"))
     assert_close(tot, parts)
+
+
+def test_tilt_along_pml_axis_background_exact():
+    """Under a tilt along the PML axis the background is split in its own
+    frame (exact plane wave): away from the ridge, where E is continuous,
+    "continuous" agrees with "fourier" (which adds the exact background)."""
+    L = 2.0
+    layers = [Layer(medium_solid=medium(4.0 + 0.5j), medium_void=medium(1.0),
+                    shape_fn=ridge(L, 0.15), thickness=0.3)]
+    stack = Stack(medium(1.0), layers, medium(2.25), Lattice.rectangular(L, 0.5),
+                  pml=PML(width=(0.5, 0.0)))
+    as64 = lambda v: torch.as_tensor(v, dtype=DT)
+    model = Model(stack, Source(wavelength=as64([0.9]), theta=as64(0.3), phi=as64(0.0)))
+    nx = 256
+    cfg = make_config(m=40, nx=nx, modesolver="matexp", factorization=Factorization())
+    fo = FieldObservables(Solver(model, cfg).run(fields=True))
+    z = torch.tensor([0.15], dtype=DT)
+    x = (torch.arange(nx, dtype=DT) + 0.5) / nx * L - L / 2
+    far = ((x.abs() - 0.15 * L).abs() > 0.15) & (x.abs() < L / 2 - 0.5)
+    ef = fo.field_xz(0, z, "E")[..., 0, :, :, 0]                     # s excitation, [*B, 3, nx]
+    ec = fo.field_xz(0, z, "E", reconstruct="continuous")[..., 0, :, :, 0]
+    assert ((ec - ef)[..., far].abs().max() / ef.abs().max()) < 2e-3      # 8e-3 with grid harmonics

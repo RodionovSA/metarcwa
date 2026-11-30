@@ -437,21 +437,29 @@ class FieldObservables(Observables):
             parts.update({c: o.select(cdim, i) for i, c in enumerate(others)})
 
         proj, inv_solve, eps = fact
-        bg = self.modal.background
-        h = self._element_fields(k, z, ("Ex", "Ey"))                   # [*B, Nz, 2, Nh, n]
-        if bg is not None:
-            h = h + self._background_element(k, z, ("Ex", "Ey"))[..., None, :] * self._grid_phase_harmonics()
-        Nz, _, Nh, ncol = h.shape[-4:]
-        flat = [h[..., i, :, :].movedim(-3, -2).reshape(*h.shape[:-4], Nh, Nz * ncol) for i in (0, 1)]
-        etx, ety, dnx, dny = (v.reshape(*v.shape[:-1], Nz, ncol).movedim(-2, -3)
-                              for v in continuous_parts(*flat, proj, inv_solve))
-        eps_pix = eps if pix is None else eps[..., pix[0], pix[1]]
-        e = (self._synth(torch.stack([etx, ety], -3), pix, zipped)
-             + self._synth(torch.stack([dnx, dny], -3), pix, zipped) / self._place(eps_pix, pix, zipped))
-        if bg is not None:
+        eps_pix = self._place(eps if pix is None else eps[..., pix[0], pix[1]], pix, zipped)
+
+        def split(h):                                               # [*B, Nz, 2, Nh, n] -> real space
+            Nz, _, Nh, ncol = h.shape[-4:]
+            flat = [h[..., i, :, :].movedim(-3, -2).reshape(*h.shape[:-4], Nh, Nz * ncol) for i in (0, 1)]
+            etx, ety, dnx, dny = (v.reshape(*v.shape[:-1], Nz, ncol).movedim(-2, -3)
+                                  for v in continuous_parts(*flat, proj, inv_solve))
+            return (self._synth(torch.stack([etx, ety], -3), pix, zipped)
+                    + self._synth(torch.stack([dnx, dny], -3), pix, zipped) / eps_pix)
+
+        e = split(self._element_fields(k, z, ("Ex", "Ey")))
+        if self.modal.background is not None:
+            # The TVF relation holds for the total field, so the background is
+            # split too: in the frame of its own in-plane wavevector it is the
+            # single (0, 0) harmonic (exact for any tilt); the result is put
+            # back with the exact phase, the plane wave itself removed.
+            ls = self.modal.prepared.layersolver
+            inc = self._background_element(k, z, ("Ex", "Ey"))       # [*B, Nz, 2, n]
+            e0 = torch.zeros(ls.m_flat.shape[0], 1, dtype=inc.dtype, device=inc.device)
+            e0[specular_index(ls.m_flat, ls.n_flat)] = 1
             X, Y = self._pixels_xy(pix)
-            e = e - (self._place_amplitude(self._background_element(k, z, ("Ex", "Ey")), pix, zipped)
-                     * self._place(self._background_phase(X, Y, False), pix, zipped))
+            ph = self._place(self._background_phase(X, Y, False), pix, zipped)
+            e = e + (split(inc[..., None, :] * e0) - self._place_amplitude(inc, pix, zipped)) * ph
         parts.update({"Ex": e.select(cdim, 0), "Ey": e.select(cdim, 1)})
         return torch.stack([parts[c] for c in comps], cdim)
 
@@ -509,8 +517,8 @@ class FieldObservables(Observables):
             factorization from the parts continuous across material edges,
             ``E = E_T + D_N / eps`` (the normal ``E`` jumps at an edge, so its
             truncated Fourier series rings there); elsewhere it equals
-            ``"fourier"``. Under the scattered formulation the split uses the
-            grid harmonics of the background (see :meth:`fourier`).
+            ``"fourier"``. Under the scattered formulation the split is of the
+            total field, with the background as an exact plane wave.
 
         Returns
         -------

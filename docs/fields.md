@@ -137,9 +137,14 @@ E_T = E − [[N N^H]] E,     D_N = [[1/eps]]^{-1} [[N N^H]] E
 operators keep the TVF tangent field they were built from (`tvf_fields`); the projector and
 the `[[1/eps]]` LU are cached per layer. Only `Ex`, `Ey` in factorized layers change; `Ez`
 (tangential to vertical walls), `H`, and every other element are the Fourier sums. Under the
-scattered formulation the split is applied to the total field, with the background in its
-grid harmonics (exact without tilt along a PML axis); `which="scattered"` subtracts the
-exact background afterwards. `field_xy`, the cuts, `field_points`, `intensity` and
+scattered formulation the split is applied to the total field (`D_N` of the scattered part
+alone jumps). The background is split in the frame of its own in-plane wavevector, where it
+is the single `(0, 0)` harmonic, and put back with its exact phase, so the reconstruction
+adds no plane-wave truncation error for any tilt (its grid harmonics would ring from the
+phase jump at the cell boundary along a PML axis: about 1% of the incident amplitude in the
+whole layer at `m = 40`). Without tilt along a PML axis this equals splitting the total
+harmonics. What remains is the solver's own: the TVF part of the source uses the grid
+harmonics of `exp(j k∥·r)` (`layer_source`). `field_xy`, the cuts, `field_points`, `intensity` and
 `absorption_map` accept it.
 
 Derived quantities, normalized to the incident flux (a unit-amplitude wave):
@@ -210,6 +215,8 @@ with a tilt along the periodic axis only, the total field equals the one of
   PML axis.
 - Continuous reconstruction: absorption integral = flux difference in a lossy TVF ridge,
   `eps Ex` continuous across the edge, equal to `"fourier"` without a factorization, eig =
-  matexp, scattered = total formulation; cuts and points = rows / pixels of `field_xy`.
+  matexp, scattered = total formulation; under tilt along a PML axis it agrees with
+  `"fourier"` away from the edges (2e-3 at `m = 40`, 8e-3 with the background's grid
+  harmonics); cuts and points = rows / pixels of `field_xy`.
 - Derived: flux = `T` / `1 − R`; absorption integrates to `1 − R − T`; autograd gradients of
   `|E(r0)|²` with respect to width and thickness match finite differences (eig and matexp).
