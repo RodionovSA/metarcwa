@@ -14,6 +14,8 @@ it runs on the GPU, and the whole pipeline (geometry → S-matrix → R/T) is di
 - **Batched sweeps**: wavelength × θ × φ, plus batched geometry.
 - **Lateral PML for isolated structures**: `Stack(pml=PML(width=...))` turns a rectangular supercell into an aperiodic problem (single scatterers, finite arrays, waveguides). A scattered-field formulation handles any angle of incidence.
 - **Observables**: s/p Jones matrices, reflection/transmission amplitudes per diffraction order. With a PML: specular amplitudes, scattered power, extinction and the angular scattering pattern.
+- **Fields inside the stack**: `Solver.run(fields=True)` + `FieldObservables` give E/H at any depth (harmonics or real-space grid), z-flux, intensity and absorption maps; `reconstruct="continuous"` removes the Gibbs ringing of E at material edges under TVF.
+- **Visualization** (`metarcwa.viz`, extra `viz`): structure, permittivity and field maps on xy/xz/yz planes and line profiles at real coordinates, on any lattice (oblique included), with Bloch-phase tiling, PML shading and material outlines for overlays.
 - **Config**: `Config` dataclass with YAML round-trip (`Config.from_yaml("config.yaml")`).
 
 ## Installation
@@ -31,6 +33,7 @@ Optional extras:
 | `metashapes` | Shape primitives and rasterization (`from_metashapes`) |
 | `dispertorch` | Dispersion models / material library (`from_dispertorch`) |
 | `ridb` | Refractive-index database |
+| `viz` | Plotting with matplotlib (`metarcwa.viz`) |
 
 ```bash
 uv add "metarcwa[metashapes,dispertorch] @ git+https://github.com/RodionovSA/metarcwa.git"
@@ -81,8 +84,8 @@ With `modesolver="matexp"` this split is reversed: setup is cheap and `run()` do
 
 ## Examples & docs
 
-- `examples/`: uniform layer and interface (validated against TMM/Fresnel), 1D/2D gratings, factorization and solver comparisons, convergence, PML for isolated structures (normal and oblique incidence).
-- `docs/`: theory and implementation notes. Start with `rcwa_core.md`, then `factorization.md`, `tvf.md`, `eigenproblem.md`, `matrixexp.md`, `smatrix.md`, `blockmatrix.md`, `PML.md`.
+- `examples/`: uniform layer and interface (validated against TMM/Fresnel), 1D/2D gratings, factorization and solver comparisons, convergence, PML for isolated structures (normal and oblique incidence), fields inside the stack, visualization, and a cylindrical metalens (periodic library, local-periodic design, full-wave aperiodic lens with gradient refinement).
+- `docs/`: theory and implementation notes. Start with `rcwa_core.md`, then `factorization.md`, `tvf.md`, `eigenproblem.md`, `matrixexp.md`, `smatrix.md`, `blockmatrix.md`, `PML.md`, `fields.md`, `visualization.md`.
 
 Conventions: `exp(−jωt)` time dependence; all wavevectors are k0-normalized; the permittivity grid is `[…, Ny, Nx]`, with `Nx` along `a1`.
 
