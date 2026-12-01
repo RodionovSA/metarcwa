@@ -32,7 +32,7 @@ pytest   # pythonpath=["src"] set in pyproject.toml; suites in tests/{model,solv
 config = Config.from_yaml("config.yaml")
 ```
 
-- `examples/` — curated, validated notebooks: `uniform_layer` / `interface` (checked against
+- `examples/` — curated, validated notebooks: `metalens` (cylindrical TiO2 metalens: periodic library, LPA design, full-wave PML lens + gradient refinement), `uniform_layer` / `interface` (checked against
   TMM/Fresnel), `1d_grating`, `2d_grating`, `compare_factorization`, `compare_solvers`,
   `convergence_test`, `pml_isolated_structures` (PML, normal incidence), `pml_oblique_incidence`
   (PML scattered-field formulation), `fields` (field maps, flux, absorption; PML scattered fields),
