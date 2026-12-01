@@ -116,3 +116,60 @@ def test_tilt_along_pml_axis_background_exact():
     ef = fo.field_xz(0, z, "E")[..., 0, :, :, 0]                     # s excitation, [*B, 3, nx]
     ec = fo.field_xz(0, z, "E", reconstruct="continuous")[..., 0, :, :, 0]
     assert ((ec - ef)[..., far].abs().max() / ef.abs().max()) < 2e-3      # 8e-3 with grid harmonics
+
+
+# -- continuous_fourier ---------------------------------------------------------
+
+def _synth_continuous(fo, k, e_t, d_n):
+    """``E_T + D_N / eps`` on the grid (no Bloch factor), ``[*B, Nz, 2, ny, nx, n]``."""
+    eps = fo._factorization(k)[2]                                     # [*B', ny, nx]
+    return fo._synth(e_t, None, False) + fo._synth(d_n, None, False) / eps[..., None, None, :, :, None]
+
+
+def test_continuous_fourier_matches_field_xy():
+    fo = _lossy_ridge(m=5)
+    z = torch.tensor([0.05, 0.15, 0.25], dtype=DT)                    # inside the ridge (element 1)
+    e_t, d_n = fo.continuous_fourier(z)
+    assert e_t.shape == d_n.shape == fo.fourier(z, ("Ex", "Ey")).shape
+    ref = fo.field_xy(z, ("Ex", "Ey"), bloch=False, reconstruct="continuous")
+    assert_close(_synth_continuous(fo, 1, e_t, d_n), ref)
+
+
+def test_continuous_fourier_outside_factorized_layers():
+    fo = _lossy_ridge(m=5)
+    z = torch.tensor([-0.1, 0.4], dtype=DT)                           # incidence, transmission
+    e_t, d_n = fo.continuous_fourier(z)
+    assert_close(e_t, fo.fourier(z, ("Ex", "Ey")))
+    assert (d_n == 0).all()
+
+
+def test_continuous_fourier_without_factorization():
+    fo = _lossy_ridge(factorization=False, m=5)
+    z = torch.tensor([-0.1, 0.15, 0.4], dtype=DT)
+    e_t, d_n = fo.continuous_fourier(z)
+    assert_close(e_t, fo.fourier(z, ("Ex", "Ey")))
+    assert (d_n == 0).all()
+
+
+def test_continuous_fourier_mixed_depths_order():
+    """Depths spanning several elements, unsorted, are returned in input order."""
+    fo = _lossy_ridge(m=5)
+    z = torch.tensor([0.4, 0.15, -0.1, 0.05], dtype=DT)
+    e_t, d_n = fo.continuous_fourier(z)
+    for i, zi in enumerate(z):
+        et_i, dn_i = fo.continuous_fourier(zi)
+        assert_close(e_t[..., i:i + 1, :, :, :], et_i)
+        assert_close(d_n[..., i:i + 1, :, :, :], dn_i)
+
+
+@pytest.mark.parametrize("phi", [0.0, 1.5707963267948966])         # normal, tilt along periodic y
+@pytest.mark.parametrize("which", ["total", "scattered", "background"])
+def test_continuous_fourier_scattered_formulation(phi, which):
+    theta = 0.0 if phi == 0.0 else 0.4
+    cfg = make_config(factorization=Factorization())
+    model = make_model(pml=True, theta=theta, phi=phi, ridge_thickness=0.4, wavelength=(0.9,))
+    fo = FieldObservables(Solver(model, cfg).run(fields=True))
+    z = torch.tensor([0.25, 0.4, 0.55], dtype=DT)                    # inside the ridge (element 2)
+    e_t, d_n = fo.continuous_fourier(z, which)
+    ref = fo.field_xy(z, ("Ex", "Ey"), which=which, bloch=False, reconstruct="continuous")
+    assert_close(_synth_continuous(fo, 2, e_t, d_n), ref, rtol=1e-6, atol=1e-9)

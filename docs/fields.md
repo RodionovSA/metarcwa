@@ -128,6 +128,8 @@ $$
 
 Only $E_x$, $E_y$ of factorized layers change; $E_z$, $\mathbf H$ and all other elements are plain Fourier sums.
 
+The harmonics of $\mathbf E_T$ and $\mathbf D_N$ are available themselves, so Eq. (12) can be evaluated at any point $\mathbf r$: the two series exactly, and $\varepsilon(\mathbf r)$ from the pattern pixel that contains $\mathbf r$. Outside factorized layers $\mathbf E_T = \mathbf E_\parallel$ and $\mathbf D_N = 0$.
+
 **Scattered formulation.** The continuity of $\mathbf D_N$ holds for the total field, not for $\mathbf E_s$ alone (the same reason the source carries $Q_\text{fact}$, [PML](PML.md)), so Eq. (11) is applied to $\mathbf E_s + \mathbf E_\text{inc}$. Along a PML axis the harmonics carry no Bloch phase, so the plane wave $\mathbf E_\text{inc}\,e^{j\mathbf k_\parallel\cdot\mathbf r}$ is not a finite sum of them: its grid series rings from the phase jump at the cell boundary (about $1\%$ of $|\mathbf E_\text{inc}|$ inside the cell at $m = 40$). The Toeplitz matrices in Eq. (11) depend only on index differences, however, so in the frame of $\mathbf k_\parallel$ the plane wave is the single harmonic $(0, 0)$. Eq. (11) is applied to it there and the result multiplied by the exact $e^{j\mathbf k_\parallel\cdot\mathbf r}$; with $\mathbf k_\parallel$ along periodic axes only this equals splitting the total harmonics.
 
 **Accuracy.** Lossy ridge, $\varepsilon = 4 + 0.5j$, fill $0.5$, TVF, p-polarization ($\mathbf E$ normal to the edges); absorbed fraction of the layer from Eq. (16), relative error against the flux difference (see "Energy"):
@@ -199,6 +201,7 @@ Tests in `tests/fields/`, `float64`:
 | Scattered formulation: total vs `pml_formulation="total"` (normal, periodic-axis tilt); faces vs `scattered_coefficients`; source ODE inside the ridge | $10^{-7}$ |
 | Flux vs $T$, $1 - R$; integral of Eq. (16) vs $1 - R - T$ (homogeneous lossy film) | $10^{-6}$ |
 | Continuous reconstruction: Eq. (16) vs flux difference (lossy TVF ridge), $\varepsilon E_x$ continuity, eig vs matexp, scattered vs total, PML-axis tilt | see "Accuracy" |
+| `continuous_fourier` synthesized with Eq. (12) vs `field_xy(reconstruct="continuous")` (periodic; PML total/scattered/background, normal and periodic-axis tilt) | round-off |
 | Autograd gradient of $|\mathbf E(\mathbf r_0)|^2$ w.r.t. width and thickness vs central differences (eig, matexp) | $10^{-4}$ |
 
 ---
@@ -223,6 +226,7 @@ The last axis is the excitation: unit s- and p-polarized incident waves (the bas
 | Method | Result | Shape |
 |---|---|---|
 | `fourier(z, components, which)` | harmonics | `[*B, Nz, C, Nh, 2]` |
+| `continuous_fourier(z, which)` | harmonics of $\mathbf E_T$, $\mathbf D_N$ (Eq. (12)) | `[*B, Nz, 2, Nh, 2]` each |
 | `field_xy(z)` | full planes, `ifft2` | `[*B, Nz, C, ny, nx, 2]` |
 | `field_xz(j, z)`, `field_yz(i, z)` | grid row / column, direct sum | `[*B, Nz, C, nx \| ny, 2]` |
 | `field_points(i, j, z)` | pixel $(j_p, i_p)$ at depth $z_p$ | `[*B, Np, C, 2]` |

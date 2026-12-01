@@ -330,6 +330,55 @@ class FieldObservables(Observables):
             out = out + self._background(z, comps)[..., None, :] * self._grid_phase_harmonics()
         return out
 
+    def continuous_fourier(self, z, which: str = "total") -> tuple[torch.Tensor, torch.Tensor]:
+        """Harmonics of the in-plane ``E`` parts continuous across material edges.
+
+        ``E_T = E - [[N N^H]] E`` and ``D_N = [[1/eps]]^-1 [[N N^H]] E`` in layers
+        with a TVF factorization, so that in real space
+        ``E(r) = E_T(r) + D_N(r) / eps(r)``; ``E_T = (Ex, Ey)`` and ``D_N = 0`` in
+        every other element. Built from :meth:`fourier`, so under the
+        scattered-field formulation the background enters as the grid harmonics of
+        ``exp(j k_par . r)``.
+
+        Parameters
+        ----------
+        z : torch.Tensor or float
+            Absolute depths.
+        which : {"total", "scattered", "background"}, default "total"
+            As in :meth:`field_xy`: the split is of the total field;
+            ``"scattered"`` is it minus the background (subtracted from ``E_T``),
+            ``"background"`` is not split (``D_N = 0``).
+
+        Returns
+        -------
+        e_t, d_n : torch.Tensor
+            ``[*B, Nz, 2, Nh, 2]`` each: depth, component (x, y), harmonic,
+            excitation.
+        """
+        self._check_which(which)
+        if which == "background":
+            e = self.fourier(z, ("Ex", "Ey"), "background")
+            return e, torch.zeros_like(e)
+        e = self.fourier(z, ("Ex", "Ey"))                              # [*B, Nz, 2, Nh, n]
+
+        def split(k, zl, idx):
+            h = e.index_select(-4, idx)
+            fact = self._factorization(k)
+            if fact is None:
+                return torch.cat([h, torch.zeros_like(h)], -3)
+            proj, inv_solve, _ = fact
+            Nz, _, Nh, ncol = h.shape[-4:]
+            flat = [h[..., i, :, :].movedim(-3, -2).reshape(*h.shape[:-4], Nh, Nz * ncol) for i in (0, 1)]
+            parts = [v.reshape(*v.shape[:-1], Nz, ncol).movedim(-2, -3)
+                     for v in continuous_parts(*flat, proj, inv_solve)]
+            return torch.stack(parts, -3)
+
+        out = self._by_element(z, split, -4)                           # [*B, Nz, 4, Nh, n]
+        e_t, d_n = out[..., :2, :, :], out[..., 2:, :, :]
+        if which == "scattered":
+            e_t = e_t - self.fourier(z, ("Ex", "Ey"), "background")
+        return e_t, d_n
+
     def _grid_phase_harmonics(self) -> torch.Tensor:
         """Harmonics of the incident in-plane phase on the grid, ``[*B, 1, 1, Nh, 1]``."""
         ls = self.modal.prepared.layersolver
