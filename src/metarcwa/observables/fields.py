@@ -359,8 +359,14 @@ class FieldObservables(Observables):
         if which == "background":
             e = self.fourier(z, ("Ex", "Ey"), "background")
             return e, torch.zeros_like(e)
-        e = self.fourier(z, ("Ex", "Ey"))                              # [*B, Nz, 2, Nh, n]
+        e_t, d_n = self._continuous_split(z, self.fourier(z, ("Ex", "Ey")))
+        if which == "scattered":
+            e_t = e_t - self.fourier(z, ("Ex", "Ey"), "background")
+        return e_t, d_n
 
+    def _continuous_split(self, z, e: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """``(E_T, D_N)`` harmonics of in-plane harmonics ``e`` ``[*B, Nz, 2, Nh, n]``
+        at depths ``z`` (TVF layers; ``(e, 0)`` elsewhere)."""
         def split(k, zl, idx):
             h = e.index_select(-4, idx)
             fact = self._factorization(k)
@@ -374,10 +380,7 @@ class FieldObservables(Observables):
             return torch.stack(parts, -3)
 
         out = self._by_element(z, split, -4)                           # [*B, Nz, 4, Nh, n]
-        e_t, d_n = out[..., :2, :, :], out[..., 2:, :, :]
-        if which == "scattered":
-            e_t = e_t - self.fourier(z, ("Ex", "Ey"), "background")
-        return e_t, d_n
+        return out[..., :2, :, :], out[..., 2:, :, :]
 
     def _grid_phase_harmonics(self) -> torch.Tensor:
         """Harmonics of the incident in-plane phase on the grid, ``[*B, 1, 1, Nh, 1]``."""

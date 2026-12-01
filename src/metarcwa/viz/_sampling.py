@@ -12,7 +12,9 @@ any window shows the periodic tiling and any lattice (incl. oblique) works.
 Fields are the exact sum of their truncated Fourier series at the points,
 ``sum_h c_h exp(2 pi j (m_h f1 + n_h f2))`` times the Bloch factor
 ``exp(j k0 k_par . r)`` of the specular harmonic. With a PML the cell is an
-isolated supercell, not a period: points outside it are ``nan``.
+isolated supercell, not a period: points outside it are ``nan``; under the
+scattered-field formulation the background is added as the exact plane wave
+of each layer, as in :meth:`FieldObservables.field_xy`.
 """
 
 import torch
@@ -182,27 +184,49 @@ def field_series(fo: FieldObservables, x, y, z, components="E", which: str = "to
             out.append(torch.einsum("...zchk,ph->...zcpk", h, ph))
         return torch.cat(out, -2)
 
-    h = fo.fourier(z, comps, which)                                   # [*B, Nz, C, Nh, 2]
-    in_plane = [(comps.index(c), r) for r, c in enumerate(("Ex", "Ey")) if c in comps]
-    if reconstruct == "continuous" and in_plane:
-        e_t, d_n = fo.continuous_fourier(z, which)
-        cols, rows = zip(*in_plane)
-        h = h.index_copy(-3, torch.tensor(cols, device=dev), e_t[..., list(rows), :, :])
-        val = series(h)
-        planes = _regularize_eps(eps_planes(spec, ny, nx), ls.config.grazing_eps_reg)   # [L+2, *E, ny, nx]
-        eps = sample_planes(planes, fo.interfaces, spec.a1, spec.a2, x, y, z)   # [*E, Nz, P]
-        lead = h.ndim - 4
-        eps = eps.reshape(*eps.shape[:-2], *([1] * (lead - (eps.ndim - 2))), *eps.shape[-2:])
-        d = series(d_n[..., list(rows), :, :]) / eps[..., :, None, :, None]
-        val = val.index_add(-3, torch.tensor(cols, device=dev), d.to(val.dtype))
-    else:
-        val = series(h)
-
+    fo._check_which(which)
+    bg = fo.modal.background
     i0 = specular_index(ls.m_flat, ls.n_flat)
     kx, ky = ls.kx[..., i0], ls.ky[..., i0]                           # [*B]
     k0 = (2 * torch.pi / ls.wvl).reshape(-1, *([1] * (kx.ndim - 1)))
-    bloch = torch.exp(1j * k0[..., None] * (kx[..., None] * x + ky[..., None] * y))   # [*B, P]
-    val = val * bloch[..., None, None, :, None].to(val.dtype)
+
+    def phase(kx, ky):                                                # [*B, 1, 1, P, 1]
+        return torch.exp(1j * k0[..., None] * (kx[..., None] * x + ky[..., None] * y))[..., None, None, :, None]
+
+    in_plane = [(comps.index(c), r) for r, c in enumerate(("Ex", "Ey")) if c in comps]
+    continuous = reconstruct == "continuous" and bool(in_plane)
+    if continuous:
+        cols, rows = zip(*in_plane)
+        cols, rows = torch.tensor(cols, device=dev), list(rows)
+        planes = _regularize_eps(eps_planes(spec, ny, nx), ls.config.grazing_eps_reg)   # [L+2, *E, ny, nx]
+        eps = sample_planes(planes, fo.interfaces, spec.a1, spec.a2, x, y, z)   # [*E, Nz, P]
+        eps = eps.reshape(*eps.shape[:-2], *([1] * (kx.ndim - (eps.ndim - 2))), *eps.shape[-2:])
+
+        def series_split(e):                                          # [*B, Nz, 2, Nh, n] -> E_T + D_N / eps
+            e_t, d_n = fo._continuous_split(z, e)
+            return series(e_t[..., rows, :, :]) + series(d_n[..., rows, :, :]) / eps[..., :, None, :, None]
+
+    # Scattered harmonics (all of the field without a background) with the
+    # Bloch factor; the background added as an exact plane wave.
+    val = 0
+    if bg is None or which != "background":
+        part = "total" if bg is None else "scattered"
+        val = series(fo.fourier(z, comps, part))                      # [*B, Nz, C, P, 2]
+        if continuous:
+            val = val.index_copy(-3, cols, series_split(fo.fourier(z, ("Ex", "Ey"), part)).to(val.dtype))
+        val = val * phase(kx, ky).to(val.dtype)
+    if bg is not None:
+        ph = phase(bg.kx0, bg.ky0)
+        if continuous and which != "background":
+            # The split holds for the total field: the background is split in the
+            # frame of its own wavevector, where it is the single specular harmonic.
+            inc = fo._background(z, ("Ex", "Ey"))                     # [*B, Nz, 2, 2]
+            e0 = torch.zeros(len(ls.m_flat), 1, dtype=inc.dtype, device=dev)
+            e0[i0] = 1
+            corr = series_split(inc[..., None, :] * e0) - inc[..., rows, None, :]
+            val = val.index_add(-3, cols, (corr * ph).to(val.dtype))
+        if which != "scattered":
+            val = val + fo._background(z, comps)[..., None, :] * ph
 
     if spec.pml is not None:
         inside = pixel_index(spec.a1, spec.a2, nx, ny, x, y)[2]

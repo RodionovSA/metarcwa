@@ -128,9 +128,13 @@ def test_series_excitation_and_point_shape():
 
 
 @pytest.mark.parametrize("which", ["total", "scattered", "background"])
-def test_series_pml(which):
+@pytest.mark.parametrize("theta, phi", [(0.0, 0.0), (0.3, 0.0), (0.4, math.pi / 2)])
+def test_series_pml(which, theta, phi):
+    """Normal incidence, tilt along the PML axis x (the background is not
+    periodic: added as an exact plane wave, no ringing at the cell edges) and
+    along the periodic axis y."""
     cfg = make_config(factorization=Factorization())
-    fo = FieldObservables(Solver(make_model(pml=True, theta=0.0, ridge_thickness=0.4,
+    fo = FieldObservables(Solver(make_model(pml=True, theta=theta, phi=phi, ridge_thickness=0.4,
                                             wavelength=(0.9,)), cfg).run(fields=True))
     spec = fo.modal.prepared.model_spec
     X, Y = _pixels(spec, 64, 4)

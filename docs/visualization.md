@@ -68,7 +68,7 @@ $\mathbf E_T$ and $\mathbf D_N$ by Eq. (4) from the harmonics of `continuous_fou
 
 ## Lateral PML
 
-Under a PML the cell is an isolated supercell, not a period ([PML](PML.md)): points outside it (Eq. (3) before the fold) are not tiled but left empty (`nan`), for grid data and fields alike. The PML pixels are those with nonzero depth into the absorber (`PMLSpec.physical_mask`); plots shade them. Along a PML axis $\mathbf k_\parallel$ has no component, and under the scattered-field formulation the background field enters $c_h$ through its grid series, as in `fourier`: exact unless the incident wave is tilted along a PML axis.
+Under a PML the cell is an isolated supercell, not a period ([PML](PML.md)): points outside it (Eq. (3) before the fold) are not tiled but left empty (`nan`), for grid data and fields alike. The PML pixels are those with nonzero depth into the absorber (`PMLSpec.physical_mask`); plots shade them. Along a PML axis $\mathbf k_\parallel$ has no component, so under the scattered-field formulation with the incident wave tilted along that axis the background $\mathbf E_\text{inc}\,e^{j\mathbf k_\text{inc}\cdot\mathbf r}$ is not periodic over the cell, and its grid series rings at the cell edges (up to half its amplitude). Eq. (4) is therefore applied to the scattered harmonics only, and the background of each layer is added as the exact plane wave, as `field_xy` does. With `reconstruct="continuous"` the split of Eq. (11) of [Fields inside the stack](fields.md) holds for the total field, so the background is split as well, in the frame of its own wavevector, where it is the single harmonic $(0, 0)$.
 
 ---
 
@@ -81,7 +81,7 @@ Under a PML the cell is an isolated supercell, not a period ([PML](PML.md)): poi
 | Eq. (4) at the pixels vs `field_xy` | 1D ridge; hexagonal lattice, disk, $\theta = 0.3$, $\varphi = 0.5$ | round-off |
 | Eq. (5) at the pixels vs `field_xy(reconstruct="continuous")` | hexagonal lattice, TVF | round-off |
 | Bloch phase, shift by $\mathbf a_1 - 2\mathbf a_2$ | hexagonal lattice | round-off |
-| PML, `which` = total / scattered / background | ridge, PML along $x$ | round-off; `nan` outside the cell |
+| PML, `which` = total / scattered / background | ridge, PML along $x$; normal incidence, tilt along $x$ (PML) and $y$ | round-off at every pixel, cell edges included; `nan` outside the cell |
 | plotted arrays vs `material_xz`, `eps_xy`, `field_xz` | rectangular, at pixel positions | exact |
 
 ---
