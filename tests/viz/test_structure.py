@@ -160,3 +160,14 @@ def test_pml_window_not_tiled_and_shaded():
     ax = plot_eps(view, "xz", wavelength=0.9, x=x, y=0.1, pml=False, colorbar=False,
                   ax=plt.figure().gca())
     assert len(ax.collections) == 1
+
+
+def test_pml_clips_only_pml_axes():
+    """PML along x only: the periodic y axis still tiles, x does not."""
+    view = StackView(make_model(pml=True).stack, 64, 4)              # cell [0, 2) x [0, 0.5)
+    x = torch.tensor([-0.5, 0.5, 1.0, 2.5], dtype=DT)
+    y = torch.tensor([0.1, 0.6, 1.1, -0.4], dtype=DT)                 # 0.1 + k * 0.5
+    ax = plot_structure(view, "xy", x=x, y=y, z=0.35)
+    img = _image(ax, (4, 4))
+    assert img[:, [0, 3]].isnan().all()                               # outside along x
+    assert img[:, [1, 2]].isfinite().all() and (img[:, [1, 2]] == img[0, [1, 2]]).all()   # tiled along y

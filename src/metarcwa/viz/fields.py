@@ -98,7 +98,7 @@ def plot_line(fo: FieldObservables, x, y, z, component: str = "Ex", part: str = 
     matplotlib.axes.Axes
     """
     geom = geometry(fo)
-    a1, _, _, _, bounds, mask = geom
+    a1, _, _, _, bounds, mask, clip = geom
     x, y, z = (torch.as_tensor(v, dtype=a1.dtype, device=a1.device) for v in (x, y, z))
     along = [name for name, v in zip("xyz", (x, y, z)) if v.ndim > 0]
     if len(along) != 1:
@@ -113,7 +113,7 @@ def plot_line(fo: FieldObservables, x, y, z, component: str = "Ex", part: str = 
     ax.set_xlabel(along[0])
     ax.set_ylabel(label)
     if pml and mask is not None and along[0] != "z":
-        m = sample_planes(mask[None].to(a1.dtype), bounds[:0], a1, geom[1], px, py, pz, clip=True)
+        m = sample_planes(mask[None].to(a1.dtype), bounds[:0], a1, geom[1], px, py, pz, clip=clip)
         ax.fill_between(t.detach().cpu().numpy(), 0, 1, where=(m.reshape(-1) == 1).cpu().numpy(),
                         transform=ax.get_xaxis_transform(), color="k", alpha=0.1, lw=0)
     if interfaces and along[0] == "z":

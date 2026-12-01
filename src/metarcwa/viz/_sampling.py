@@ -12,7 +12,8 @@ any window shows the periodic tiling and any lattice (incl. oblique) works.
 Fields are the exact sum of their truncated Fourier series at the points,
 ``sum_h c_h exp(2 pi j (m_h f1 + n_h f2))`` times the Bloch factor
 ``exp(j k0 k_par . r)`` of the specular harmonic. With a PML the cell is an
-isolated supercell, not a period: points outside it are ``nan``; under the
+isolated supercell along the PML axes: points outside it along those axes are
+``nan`` (periodic axes still tile); under the
 scattered-field formulation the background is added as the exact plane wave
 of each layer, as in :meth:`FieldObservables.field_xy`.
 """
@@ -35,8 +36,11 @@ def fractional(a1: torch.Tensor, a2: torch.Tensor, x: torch.Tensor, y: torch.Ten
 
 
 def pixel_index(a1: torch.Tensor, a2: torch.Tensor, nx: int, ny: int,
-                x: torch.Tensor, y: torch.Tensor):
+                x: torch.Tensor, y: torch.Tensor, clip: tuple[bool, bool] = (True, True)):
     """Nearest pattern pixel of each point, folded into the cell.
+
+    ``clip`` selects the axes (``a1``, ``a2``) along which ``inside`` tests the
+    cell bounds.
 
     Returns
     -------
@@ -44,18 +48,22 @@ def pixel_index(a1: torch.Tensor, a2: torch.Tensor, nx: int, ny: int,
         Row (``a2``) and column (``a1``) indices, shape of ``x``.
     inside : torch.Tensor
         Boolean, ``True`` where the point lies in the cell itself (before
-        folding), i.e. in the pixel cells of the grid.
+        folding) along the ``clip`` axes.
     """
     f1, f2 = fractional(a1, a2, x, y)
     i = torch.floor(f1 * nx + 0.5).long()
     j = torch.floor(f2 * ny + 0.5).long()
-    inside = (i >= 0) & (i < nx) & (j >= 0) & (j < ny)
+    inside = torch.ones_like(i, dtype=torch.bool)
+    if clip[0]:
+        inside = inside & (i >= 0) & (i < nx)
+    if clip[1]:
+        inside = inside & (j >= 0) & (j < ny)
     return j % ny, i % nx, inside
 
 
 def sample_planes(planes: torch.Tensor, interfaces: torch.Tensor, a1: torch.Tensor,
                   a2: torch.Tensor, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor,
-                  clip: bool = False) -> torch.Tensor:
+                  clip: tuple[bool, bool] = (False, False)) -> torch.Tensor:
     """Nearest-pixel values of per-element grid planes at points and depths.
 
     Parameters
@@ -70,8 +78,9 @@ def sample_planes(planes: torch.Tensor, interfaces: torch.Tensor, a1: torch.Tens
         ``[P]`` point coordinates.
     z : torch.Tensor
         ``[Nz]`` depths.
-    clip : bool, default False
-        ``nan`` at points outside the cell (no tiling); needs a float dtype.
+    clip : tuple of bool, default (False, False)
+        ``nan`` at points outside the cell along ``a1`` / ``a2`` (no tiling
+        along that axis, e.g. a PML axis); needs a float dtype.
 
     Returns
     -------
@@ -79,10 +88,10 @@ def sample_planes(planes: torch.Tensor, interfaces: torch.Tensor, a1: torch.Tens
         ``[*E, Nz, P]``.
     """
     ny, nx = planes.shape[-2:]
-    j, i, inside = pixel_index(a1, a2, nx, ny, x, y)
+    j, i, inside = pixel_index(a1, a2, nx, ny, x, y, clip)
     elem = torch.bucketize(z.detach(), interfaces.detach(), right=True)
     out = planes[elem][..., j, i].movedim(0, -2)
-    if clip:
+    if any(clip):
         out = torch.where(inside, out, torch.full_like(out, float("nan")))
     return out
 
@@ -229,7 +238,7 @@ def field_series(fo: FieldObservables, x, y, z, components="E", which: str = "to
             val = val + fo._background(z, comps)[..., None, :] * ph
 
     if spec.pml is not None:
-        inside = pixel_index(spec.a1, spec.a2, nx, ny, x, y)[2]
+        inside = pixel_index(spec.a1, spec.a2, nx, ny, x, y, (spec.pml.sx is not None, spec.pml.sy is not None))[2]
         val = torch.where(inside[:, None], val, torch.full_like(val, float("nan")))
     if excitation is not None:
         a = torch.as_tensor(excitation, device=dev).to(val.dtype)

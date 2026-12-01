@@ -145,3 +145,8 @@ def test_series_pml(which, theta, phi):
     out = field_series(fo, torch.tensor([-0.3, 1.0, 2.2], dtype=DT), 0.1, z, "Ey")
     assert out[..., 0, :].isnan().all() and out[..., 2, :].isnan().all()
     assert not out[..., 1, :].isnan().any()
+    # periodic axis y tiles: a shift by a2 is the Bloch phase of the background along y
+    ky = fo.modal.background.ky0 * 2 * math.pi / fo.modal.background.wavelength
+    shifted = field_series(fo, 1.0, 0.1 + spec.a2[1], z, "Ey", which=which)
+    ref = field_series(fo, 1.0, 0.1, z, "Ey", which=which)
+    assert_close(shifted, ref * torch.exp(1j * ky * spec.a2[1]).reshape(*ky.shape, 1, 1, 1))

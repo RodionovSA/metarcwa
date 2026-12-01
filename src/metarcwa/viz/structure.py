@@ -45,33 +45,38 @@ def draw_plane(ax, plane: str, h: torch.Tensor, v: torch.Tensor, data: torch.Ten
 
 
 def geometry(source: StackView | FieldObservables):
-    """``(a1, a2, nx, ny, interfaces, pml_mask)`` of a stack view or field solution;
-    ``pml_mask`` is the boolean ``[ny, nx]`` PML mask, ``None`` without a PML."""
+    """``(a1, a2, nx, ny, interfaces, pml_mask, clip)`` of a stack view or field
+    solution; ``pml_mask`` is the boolean ``[ny, nx]`` PML mask (``None``
+    without a PML), ``clip`` the PML axes (``a1``, ``a2``), not tiled."""
     if isinstance(source, StackView):
         lat = source.stack.lattice
-        mask = source.pml_mask if source.stack.pml is not None else None
-        return lat.a1, lat.a2, source.nx, source.ny, source.interfaces, mask
-    spec = source.modal.prepared.model_spec
-    cfg = source.modal.prepared.layersolver.config
-    mask = ~spec.pml.physical_mask(cfg.ny, cfg.nx, spec.a1.device) if spec.pml is not None else None
-    return spec.a1, spec.a2, cfg.nx, cfg.ny, source.interfaces, mask
+        a1, a2, nx, ny, bounds = lat.a1, lat.a2, source.nx, source.ny, source.interfaces
+        pml = source.stack.pml.spec(lat, nx, ny) if source.stack.pml is not None else None
+    else:
+        spec = source.modal.prepared.model_spec
+        cfg = source.modal.prepared.layersolver.config
+        a1, a2, nx, ny, bounds, pml = spec.a1, spec.a2, cfg.nx, cfg.ny, source.interfaces, spec.pml
+    if pml is None:
+        return a1, a2, nx, ny, bounds, None, (False, False)
+    return (a1, a2, nx, ny, bounds, ~pml.physical_mask(ny, nx, a1.device),
+            (pml.sx is not None, pml.sy is not None))
 
 
 def sample_image(planes: torch.Tensor, geom, pts, batch) -> torch.Tensor:
     """Per-element grid ``planes`` ``[L+2, *E, ny, nx]`` as a ``[Nv, Nh]`` image
     on the plane points ``pts``; ``nan`` outside the cell under a PML."""
-    a1, a2, _, _, bounds, mask = geom
-    out = sample_planes(planes, bounds, a1, a2, *pts[:3], clip=mask is not None)
+    a1, a2, _, _, bounds, _, clip = geom
+    out = sample_planes(planes, bounds, a1, a2, *pts[:3], clip=clip)
     return pick_batch(out.reshape(*out.shape[:-2], *pts[3]), batch)
 
 
 def decorate(ax, plane: str, geom, pts, pml: bool, interfaces: bool):
     """PML shading and dashed interface lines (``"xz"``, ``"yz"``)."""
-    a1, a2, _, _, bounds, mask = geom
+    a1, a2, _, _, bounds, mask, clip = geom
     px, py, pz, shape, h, v = pts
     if pml and mask is not None:
         m = sample_planes(mask[None].to(a1.dtype), bounds[:0], a1, a2, px, py, pz,
-                          clip=True).reshape(shape)
+                          clip=clip).reshape(shape)
         draw_plane(ax, plane, h, v, torch.where(m == 1, 1.0, float("nan")),
                    cmap=ListedColormap(["k"]), alpha=0.2)
     if interfaces and plane != "xy":
