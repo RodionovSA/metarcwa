@@ -1,11 +1,14 @@
 # metarcwa/viz/structure.py
 """Structure plots: material ids and permittivity on a plane at real coordinates."""
 
+import dataclasses
+
 import matplotlib.pyplot as plt
 import torch
 from matplotlib.colors import ListedColormap
 from matplotlib.patches import Patch
 
+from metarcwa.model.layer import PatternedLayer
 from metarcwa.model.view import StackView, eps_planes
 from metarcwa.observables.fields import FieldObservables
 
@@ -41,16 +44,38 @@ def draw_plane(ax, plane: str, h: torch.Tensor, v: torch.Tensor, data: torch.Ten
     return mesh
 
 
-def _decorate(ax, plane, mask, a1, a2, interfaces, pts, lines):
-    """Shading of the PML ``mask`` (``[ny, nx]`` or ``None``) and interface lines."""
+def geometry(source: StackView | FieldObservables):
+    """``(a1, a2, nx, ny, interfaces, pml_mask)`` of a stack view or field solution;
+    ``pml_mask`` is the boolean ``[ny, nx]`` PML mask, ``None`` without a PML."""
+    if isinstance(source, StackView):
+        lat = source.stack.lattice
+        mask = source.pml_mask if source.stack.pml is not None else None
+        return lat.a1, lat.a2, source.nx, source.ny, source.interfaces, mask
+    spec = source.modal.prepared.model_spec
+    cfg = source.modal.prepared.layersolver.config
+    mask = ~spec.pml.physical_mask(cfg.ny, cfg.nx, spec.a1.device) if spec.pml is not None else None
+    return spec.a1, spec.a2, cfg.nx, cfg.ny, source.interfaces, mask
+
+
+def sample_image(planes: torch.Tensor, geom, pts, batch) -> torch.Tensor:
+    """Per-element grid ``planes`` ``[L+2, *E, ny, nx]`` as a ``[Nv, Nh]`` image
+    on the plane points ``pts``; ``nan`` outside the cell under a PML."""
+    a1, a2, _, _, bounds, mask = geom
+    out = sample_planes(planes, bounds, a1, a2, *pts[:3], clip=mask is not None)
+    return pick_batch(out.reshape(*out.shape[:-2], *pts[3]), batch)
+
+
+def decorate(ax, plane: str, geom, pts, pml: bool, interfaces: bool):
+    """PML shading and dashed interface lines (``"xz"``, ``"yz"``)."""
+    a1, a2, _, _, bounds, mask = geom
     px, py, pz, shape, h, v = pts
-    if mask is not None:
-        m = sample_planes(mask[None].to(a1.dtype), interfaces[:0], a1, a2,
-                          px, py, pz, clip=True).reshape(shape)
+    if pml and mask is not None:
+        m = sample_planes(mask[None].to(a1.dtype), bounds[:0], a1, a2, px, py, pz,
+                          clip=True).reshape(shape)
         draw_plane(ax, plane, h, v, torch.where(m == 1, 1.0, float("nan")),
                    cmap=ListedColormap(["k"]), alpha=0.2)
-    if lines and plane != "xy":
-        for zi in interfaces.detach().cpu().tolist():
+    if interfaces and plane != "xy":
+        for zi in bounds.detach().cpu().tolist():
             ax.axhline(zi, color="k", lw=0.6, ls="--")
 
 
@@ -91,19 +116,14 @@ def plot_structure(view: StackView, plane: str = "xz", x=None, y=None, z=None, n
     matplotlib.axes.Axes
     """
     ax = plt.gca() if ax is None else ax
-    lattice = view.stack.lattice
+    geom = geometry(view)
     planes, media = view._material_planes()
-    bounds = view.interfaces
-    pts = plane_points(lattice.a1, lattice.a2, view.nx, view.ny, bounds, plane, x, y, z, n)
-    has_pml = view.stack.pml is not None
-    ids = sample_planes(planes.to(lattice.dtype), bounds, lattice.a1, lattice.a2,
-                        *pts[:3], clip=has_pml)
-    ids = pick_batch(ids.reshape(*ids.shape[:-2], *pts[3]), batch)
+    pts = plane_points(*geom[:5], plane, x, y, z, n)
+    ids = sample_image(planes.to(geom[0].dtype), geom, pts, batch)
     colors = plt.get_cmap("tab10" if len(media) <= 10 else "tab20").colors[:len(media)]
     kwargs.setdefault("cmap", ListedColormap(colors))
     draw_plane(ax, plane, pts[4], pts[5], ids, vmin=-0.5, vmax=len(media) - 0.5, **kwargs)
-    _decorate(ax, plane, view.pml_mask if pml and has_pml else None,
-              lattice.a1, lattice.a2, bounds, pts, interfaces)
+    decorate(ax, plane, geom, pts, pml, interfaces)
     if legend:
         labels = labels or [f"medium {k}" for k in range(len(media))]
         cmap = kwargs["cmap"]
@@ -150,25 +170,67 @@ def plot_eps(source: StackView | FieldObservables, plane: str = "xz", wavelength
     if isinstance(source, StackView):
         if wavelength is None:
             raise ValueError("plot_eps of a StackView needs a wavelength")
-        lattice = source.stack.lattice
-        wvl = torch.as_tensor(wavelength, dtype=lattice.dtype, device=lattice.device).reshape(-1)
-        nx, ny, bounds = source.nx, source.ny, source.interfaces
-        spec = source.stack.spec(wvl, nx, ny)
+        lat = source.stack.lattice
+        wvl = torch.as_tensor(wavelength, dtype=lat.dtype, device=lat.device).reshape(-1)
+        spec = source.stack.spec(wvl, source.nx, source.ny)
+    elif wavelength is not None:
+        raise ValueError("plot_eps of a FieldObservables takes its wavelengths; select with batch")
     else:
-        if wavelength is not None:
-            raise ValueError("plot_eps of a FieldObservables takes its wavelengths; select with batch")
         spec = source.modal.prepared.model_spec
-        cfg = source.modal.prepared.layersolver.config
-        nx, ny, bounds = cfg.nx, cfg.ny, source.interfaces
-    pts = plane_points(spec.a1, spec.a2, nx, ny, bounds, plane, x, y, z, n)
-    eps = sample_planes(eps_planes(spec, ny, nx), bounds, spec.a1, spec.a2, *pts[:3],
-                        clip=spec.pml is not None)
-    eps = pick_batch(eps.reshape(*eps.shape[:-2], *pts[3]), batch)
+    geom = geometry(source)
+    pts = plane_points(*geom[:5], plane, x, y, z, n)
+    eps = sample_image(eps_planes(spec, geom[3], geom[2]), geom, pts, batch)
     mesh = draw_plane(ax, plane, pts[4], pts[5], _PARTS[part](eps), **kwargs)
-    mask = ~spec.pml.physical_mask(ny, nx, spec.a1.device) if pml and spec.pml is not None else None
-    _decorate(ax, plane, mask, spec.a1, spec.a2, bounds, pts, interfaces)
+    decorate(ax, plane, geom, pts, pml, interfaces)
     if colorbar:
         label = {"real": r"Re $\varepsilon$", "imag": r"Im $\varepsilon$",
                  "abs": r"$|\varepsilon|$", "n": "n", "k": "k"}[part]
         ax.figure.colorbar(mesh, ax=ax, label=label)
     return ax
+
+
+def plot_outline(source: StackView | FieldObservables, plane: str = "xz", x=None, y=None,
+                 z=None, n: int = 256, batch=None, ax=None, **kwargs):
+    """Contours of the material boundaries, to overlay on another plot.
+
+    Regions are material ids for a :class:`StackView`, distinct permittivities
+    (patterns thresholded at 0.5) for a :class:`FieldObservables`.
+
+    Parameters
+    ----------
+    source : StackView or FieldObservables
+        The structure.
+    plane, x, y, z, n, batch, ax
+        As in :func:`plot_structure` / :func:`plot_eps`; pass the same window
+        as the plot underneath.
+    **kwargs
+        Passed to ``contour`` (default white lines of width 0.8).
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+    """
+    ax = plt.gca() if ax is None else ax
+    geom = geometry(source)
+    pts = plane_points(*geom[:5], plane, x, y, z, n)
+    if isinstance(source, StackView):
+        ids = sample_image(source._material_planes()[0].to(geom[0].dtype), geom, pts, batch)
+    else:
+        spec = source.modal.prepared.model_spec
+        spec = dataclasses.replace(spec, layers=tuple(
+            dataclasses.replace(l, pattern=(l.pattern > 0.5).to(l.pattern.dtype))
+            if isinstance(l, PatternedLayer) else l for l in spec.layers))
+        eps = torch.view_as_real(sample_image(eps_planes(spec, geom[3], geom[2]), geom, pts, batch))
+        ok = ~eps.isnan().any(-1)
+        ids = torch.full(ok.shape, float("nan"), dtype=geom[0].dtype, device=ok.device)
+        ids[ok] = torch.unique(eps[ok], dim=0, return_inverse=True)[1].to(ids.dtype)
+    levels = torch.arange(int(ids.nan_to_num(0).max()), dtype=ids.dtype) + 0.5
+    if len(levels):
+        kwargs.setdefault("colors", "w")
+        kwargs.setdefault("linewidths", 0.8)
+        ax.contour(*(t.detach().cpu().numpy() for t in (pts[4], pts[5], ids)),
+                   levels=levels.tolist(), **kwargs)
+    if plane != "xy":
+        ax.set_ylim(sorted(ax.get_ylim(), reverse=True))
+    return ax
+
