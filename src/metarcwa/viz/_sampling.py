@@ -51,6 +51,87 @@ def pixel_index(a1: torch.Tensor, a2: torch.Tensor, nx: int, ny: int,
     return j % ny, i % nx, inside
 
 
+def sample_planes(planes: torch.Tensor, interfaces: torch.Tensor, a1: torch.Tensor,
+                  a2: torch.Tensor, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor,
+                  clip: bool = False) -> torch.Tensor:
+    """Nearest-pixel values of per-element grid planes at points and depths.
+
+    Parameters
+    ----------
+    planes : torch.Tensor
+        ``[L+2, *E, ny, nx]``, one plane per stack element.
+    interfaces : torch.Tensor
+        ``[L+1]`` layer boundaries.
+    a1, a2 : torch.Tensor
+        Lattice vectors.
+    x, y : torch.Tensor
+        ``[P]`` point coordinates.
+    z : torch.Tensor
+        ``[Nz]`` depths.
+    clip : bool, default False
+        ``nan`` at points outside the cell (no tiling); needs a float dtype.
+
+    Returns
+    -------
+    torch.Tensor
+        ``[*E, Nz, P]``.
+    """
+    ny, nx = planes.shape[-2:]
+    j, i, inside = pixel_index(a1, a2, nx, ny, x, y)
+    elem = torch.bucketize(z.detach(), interfaces.detach(), right=True)
+    out = planes[elem][..., j, i].movedim(0, -2)
+    if clip:
+        out = torch.where(inside, out, torch.full_like(out, float("nan")))
+    return out
+
+
+def plane_points(a1: torch.Tensor, a2: torch.Tensor, nx: int, ny: int,
+                 interfaces: torch.Tensor, plane: str, x=None, y=None, z=None, n: int = 256):
+    """Sample points of a display plane.
+
+    ``plane="xy"`` at depth ``z``, ``"xz"`` at ``y``, ``"yz"`` at ``x`` (scalars);
+    the in-plane axes are 1-D coordinate arrays. Defaults: the cell's bounding
+    box (pixel cells included) laterally, the stack plus a quarter of its
+    thickness on each side in ``z``, ``n`` points per axis; the cut through the
+    middle of the bounding box, or of the first layer for ``"xy"``.
+
+    Returns
+    -------
+    px, py : torch.Tensor
+        ``[P]`` point coordinates.
+    pz : torch.Tensor
+        ``[Nz]`` depths (``Nz = 1`` for ``"xy"``).
+    shape : tuple[int, int]
+        Image shape, ``P * Nz`` = ``(Nv, Nh)``.
+    h, v : torch.Tensor
+        Horizontal and vertical axis coordinates.
+    """
+    if plane not in ("xy", "xz", "yz"):
+        raise ValueError(f"plane must be 'xy', 'xz' or 'yz', got {plane!r}")
+    dt, dev = a1.dtype, a1.device
+    f1 = torch.tensor([-0.5 / nx, 1 - 0.5 / nx], dtype=dt, device=dev)[:, None]
+    f2 = torch.tensor([-0.5 / ny, 1 - 0.5 / ny], dtype=dt, device=dev)[None, :]
+    cx, cy = (f1 * a1[0] + f2 * a2[0]).detach(), (f1 * a1[1] + f2 * a2[1]).detach()
+    z0, zl = float(interfaces[0]), float(interfaces[-1])
+    pad = 0.25 * ((zl - z0) or max(float(cx.max() - cx.min()), float(cy.max() - cy.min())))
+    lin = lambda lo, hi: lo + (torch.arange(n, dtype=dt, device=dev) + 0.5) * (hi - lo) / n
+    axis = lambda v, lo, hi: (lin(lo, hi) if v is None
+                              else torch.as_tensor(v, dtype=dt, device=dev).reshape(-1))
+    cut = lambda v, mid: torch.as_tensor(mid if v is None else v, dtype=dt, device=dev).reshape(())
+    if plane == "xy":
+        h, v = axis(x, cx.min(), cx.max()), axis(y, cy.min(), cy.max())
+        mid = 0.5 * float(interfaces[:2].sum()) if len(interfaces) > 1 else z0
+        pz = cut(z, mid).reshape(1)
+        py, px = torch.meshgrid(v, h, indexing="ij")
+        return px.reshape(-1), py.reshape(-1), pz, (len(v), len(h)), h, v
+    v = axis(z, z0 - pad, zl + pad)
+    if plane == "xz":
+        h = axis(x, cx.min(), cx.max())
+        return h, cut(y, 0.5 * (cy.min() + cy.max())).expand_as(h), v, (len(v), len(h)), h, v
+    h = axis(y, cy.min(), cy.max())
+    return cut(x, 0.5 * (cx.min() + cx.max())).expand_as(h), h, v, (len(v), len(h)), h, v
+
+
 def field_series(fo: FieldObservables, x, y, z, components="E", which: str = "total",
                  reconstruct: str = "fourier", excitation=None) -> torch.Tensor:
     """Fields at Cartesian points ``(x, y)`` and depths ``z``.
@@ -109,9 +190,7 @@ def field_series(fo: FieldObservables, x, y, z, components="E", which: str = "to
         h = h.index_copy(-3, torch.tensor(cols, device=dev), e_t[..., list(rows), :, :])
         val = series(h)
         planes = _regularize_eps(eps_planes(spec, ny, nx), ls.config.grazing_eps_reg)   # [L+2, *E, ny, nx]
-        elem = torch.bucketize(z.detach(), fo.interfaces.detach(), right=True)
-        j, i, _ = pixel_index(spec.a1, spec.a2, nx, ny, x, y)
-        eps = planes[elem][..., j, i].movedim(0, -2)                  # [*E, Nz, P]
+        eps = sample_planes(planes, fo.interfaces, spec.a1, spec.a2, x, y, z)   # [*E, Nz, P]
         lead = h.ndim - 4
         eps = eps.reshape(*eps.shape[:-2], *([1] * (lead - (eps.ndim - 2))), *eps.shape[-2:])
         d = series(d_n[..., list(rows), :, :]) / eps[..., :, None, :, None]
