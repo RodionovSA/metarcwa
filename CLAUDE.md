@@ -21,9 +21,10 @@ pip install git+https://github.com/RodionovSA/metarcwa.git
 uv sync --extra metashapes   # geometry / rasterization  (adapter: model.adapters.from_metashapes)
 uv sync --extra dispertorch  # dispersion / material models (adapter: model.adapters.from_dispertorch)
 uv sync --extra ridb         # refractive-index database
+uv sync --extra viz          # matplotlib plots (metarcwa.viz)
 
 # Tests
-pytest   # pythonpath=["src"] set in pyproject.toml; suites in tests/{model,solver,observables}
+pytest   # pythonpath=["src"] set in pyproject.toml; suites in tests/{model,solver,observables,fields,viz}
          # tests/*_bench.py, tvf_memory_profile.py are benchmarks, not tests
          # (tests/pml_scattered_validation_bench.py: PML oblique-incidence validation)
 
@@ -34,7 +35,8 @@ config = Config.from_yaml("config.yaml")
 - `examples/` — curated, validated notebooks: `uniform_layer` / `interface` (checked against
   TMM/Fresnel), `1d_grating`, `2d_grating`, `compare_factorization`, `compare_solvers`,
   `convergence_test`, `pml_isolated_structures` (PML, normal incidence), `pml_oblique_incidence`
-  (PML scattered-field formulation), `fields` (field maps, flux, absorption; PML scattered fields).
+  (PML scattered-field formulation), `fields` (field maps, flux, absorption; PML scattered fields),
+  `visualization` (`metarcwa.viz`: structure, fields and overlays at real coordinates).
 - `notebooks/` — scratch/dev notebooks (`example`, `model_tests`, `test_solver`, `tvf_playground`, …).
 
 > Lint / type-check: none configured. No CI (`.github/` absent).
@@ -86,6 +88,7 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 | `source.py` | `Source`: wavelength, incidence angles (theta/phi). No polarization — s/p amplitudes are applied downstream by `Observables`, not needed for the S-matrix itself |
 | `lattice.py` | `Lattice`: 2D Bravais lattice vectors `a1`, `a2`; `Lattice.rectangular(px, py)`, `Lattice.hexagonal(a, orientation=...)` |
 | `pml.py` | `PML(width, profile, method="stretch")` lateral PML (rectangular lattice only), profiles `StretchAbsorbProfile` / `PolynomialProfile`; `PMLSpec(sx, sy, physical_x, physical_y)` stretch + physical-region masks on the grid; `PML.pad` edge-pads patterns into the PML (`Stack(pml=...)`) |
+| `view.py` | `StackView(stack, nx, ny)`: material-id (`Medium` identity) and permittivity slices on the pattern grid (`material_xy/xz/yz`, `eps_xy/xz/yz`), `interfaces`, `element_index(z)`, `pml_mask`; `eps_planes(spec, ny, nx)` per-element ε planes of a `StackSpec`/`ModelSpec` |
 | `adapters.py` | `from_metashapes(shape, soft=, softness=)` → `shape_fn`; `from_dispertorch(model)` → `eps_fn` (optional-extra bridges) |
 | `nn_helpers.py` | `register` (tensor → param/buffer), `CallableModule` (wrap a callable + its deps as an `nn.Module`) |
 
@@ -121,6 +124,16 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 |-------|----------------|
 | `Observables(modal_solution)` | s/p Jones matrices per diffraction channel: `.jones(kind, in_order, out_order)` → `[..., 2, 2]`; `.reflection(pol)` / `.transmission(pol)` → (co, cross) amplitudes; `.scatter(excitation, ...)` for arbitrary `(a_s, a_p)`. Returns amplitudes, not power — the caller applies `|·|²` and the transmission Poynting-flux factor (see `examples/interface.ipynb`). Under a PML only order `(0, 0)`; with the scattered-field formulation also `background_jones`, `scattered_coefficients` / `scattered_field` (grid), `scattered_power`, `extinction`, `scattering_pattern` (angular dσ/dΩ, or dσ'/dθ for a one-axis PML) (`region="cell" \| "physical"`), see `docs/PML.md` "Observables". |
 | `FieldObservables(field_solution)` (`fields.py`) | Subclass of `Observables`. `.fourier(z, components, which)` → `[*B, Nz, C, Nh, 2]` (`.continuous_fourier(z, which)` → harmonics of `E_T`, `D_N`) (absolute `z`, `0` = top of first layer; grouped by element, per-element `z`-independent data cached); real space only on the pattern grid: `.field_xy` (`ifft2`), `.field_xz(j)` / `.field_yz(i)` / `.field_points(i, j, z)` (grid indices, direct sum); `.poynting_z`, `.intensity`, `.absorption_map` (normalized to incident flux). `reconstruct="continuous"` rebuilds in-plane `E` in TVF layers from `E_T`, `D_N`. Components `Ex..Hz` (`H` = normalized `U`); `which="total"\|"scattered"\|"background"` under the scattered formulation. See `docs/fields.md`. |
+
+### `src/metarcwa/viz/` — plots (optional extra `viz`, not imported by `metarcwa`)
+
+| File | Responsibility |
+|------|----------------|
+| `_sampling.py` | Real-coordinate sampling: `fractional`, `pixel_index` (nearest pixel folded into the cell, metashapes `UnitCell(cartesian=True)` rule; inside flag), `sample_planes`, `plane_points` (plane points + default window), `field_series` (exact Fourier series at points, Bloch phase, `reconstruct="continuous"` via `continuous_fourier`; `nan` outside the cell under a PML) |
+| `structure.py` | `plot_structure` (StackView material ids + legend), `plot_eps` (StackView + wavelength, or FieldObservables), `plot_outline` (material-boundary contours for overlays); shared `geometry`, `sample_image`, `draw_plane`, `decorate` (PML shading, interface lines), `pick_batch` |
+| `fields.py` | `plot_field(fo, plane, component, part, which, reconstruct, excitation, batch)` |
+
+Functions take `ax=None`, return `ax`; `plane="xy"` at `z`, `"xz"` at `y`, `"yz"` at `x`; `z` drawn downwards. See `docs/visualization.md`.
 
 `src/metarcwa/_dtypes.py` — `to_complex` / `to_real` / `_REAL_TO_COMPLEX`, shared by `model` and
 `solver` (lives at package root so `solver` never imports `model` utils).
@@ -248,7 +261,7 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 - `torch.linalg.lu_solve` gives wrong results on LU factors reshaped after `lu_factor`: reshape the
   matrix to the batch dims first, then factorize (`FieldObservables._eps_solve`).
 - Field outputs are on the model's pattern grid only (no custom grids, no off-grid points);
-  interpolation belongs in a future visualization module, not in the core.
+  off-grid evaluation lives in `metarcwa.viz` (`field_series`), not in the core.
 - Under TVF, `absorption_map` / `E` maps with the default `reconstruct="fourier"` ring at lossy
   edges (normal `E` jumps); use `reconstruct="continuous"`, or the `poynting_z` difference for a
   layer's absorbed fraction. Patterned operators keep `tvf_fields` for this.
@@ -271,3 +284,4 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 | `PML.md` | Lateral PML: coordinate stretching, `K̃`, factorization, scattered-field formulation, affine S-matrices, PML observables |
 | `matrixexp.md` | Matrix-exponential patterned-layer solver (`modesolver="matexp"`) — system matrix, T→S conversion, slicing for stability, cost-model inversion |
 | `fields.md` | Field reconstruction: gap amplitudes (backward sweep), interior fields per operator type, `Ez`/`Hz`, real-space API, PML scattered fields, validation |
+| `visualization.md` | `metarcwa.viz`: point → pixel folding (oblique lattices), field series at points, continuous mode, PML window, plot API |
