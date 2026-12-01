@@ -3,9 +3,41 @@
 
 import torch
 
-from .stack import Stack
+from .base import ModelSpec
+from .stack import Stack, StackSpec
 from .medium import Medium
 from .layer import PatternedLayer
+
+def eps_planes(spec: StackSpec | ModelSpec, ny: int, nx: int) -> torch.Tensor:
+    """Permittivity plane per element (incidence, *layers, transmission).
+
+    Patterned layers blend ``eps_solid * pattern + eps_void * (1 - pattern)``.
+
+    Parameters
+    ----------
+    spec : StackSpec or ModelSpec
+        Resolved stack.
+    ny, nx : int
+        Pattern grid.
+
+    Returns
+    -------
+    torch.Tensor
+        ``[L+2, *B, ny, nx]``, complex; ``B`` the broadcast of the permittivity
+        and pattern batch shapes.
+    """
+    planes = [spec.incidence.eps[..., None, None]]
+    for layer in spec.layers:
+        if isinstance(layer, PatternedLayer):
+            p = layer.pattern
+            planes.append(layer.medium_solid.eps[..., None, None] * p
+                          + (1 - p) * layer.medium_void.eps[..., None, None])
+        else:
+            planes.append(layer.medium.eps[..., None, None])
+    planes.append(spec.transmission.eps[..., None, None])
+    shape = torch.broadcast_shapes(*(p.shape for p in planes), (ny, nx))
+    return torch.stack([p.expand(shape) for p in planes])
+
 
 class StackView:
     """Slices of a stack's structure on the pattern grid ``(ny, nx)``.
@@ -90,18 +122,7 @@ class StackView:
         """Permittivity plane per element, ``[L+2, *B, ny, nx]``, ``B = broadcast(N_wl, G)``."""
         wavelength = torch.as_tensor(wavelength, dtype=self.stack.lattice.dtype,
                                      device=self.stack.lattice.device).reshape(-1)
-        spec = self.stack.spec(wavelength, self.nx, self.ny)
-        planes = [spec.incidence.eps[..., None, None]]
-        for layer in spec.layers:
-            if isinstance(layer, PatternedLayer):
-                p = layer.pattern
-                planes.append(layer.medium_solid.eps[..., None, None] * p
-                              + (1 - p) * layer.medium_void.eps[..., None, None])
-            else:
-                planes.append(layer.medium.eps[..., None, None])
-        planes.append(spec.transmission.eps[..., None, None])
-        shape = torch.broadcast_shapes(*(p.shape for p in planes), (self.ny, self.nx))
-        return torch.stack([p.expand(shape) for p in planes])
+        return eps_planes(self.stack.spec(wavelength, self.nx, self.ny), self.ny, self.nx)
 
     # API
     def material_xy(self, z) -> tuple[torch.Tensor, list[Medium]]:

@@ -706,6 +706,9 @@ metashapes = [
 ridb = [
     { name = "ridb" },
 ]
+viz = [
+    { name = "matplotlib" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -717,12 +720,13 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "dispertorch", marker = "extra == 'dispertorch'", git = "https://github.com/RodionovSA/dispertorch.git" },
+    { name = "matplotlib", marker = "extra == 'viz'", specifier = ">=3.8" },
     { name = "metashapes", marker = "extra == 'metashapes'", git = "https://github.com/RodionovSA/metashapes.git" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ridb", marker = "extra == 'ridb'", git = "https://github.com/RodionovSA/RIDB.git" },
     { name = "torch", specifier = ">=2.1.0" },
 ]
-provides-extras = ["metashapes", "dispertorch", "ridb"]
+provides-extras = ["metashapes", "dispertorch", "ridb", "viz"]
 
 [package.metadata.requires-dev]
 dev = [
