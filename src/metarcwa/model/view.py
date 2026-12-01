@@ -29,9 +29,9 @@ def eps_planes(spec: StackSpec | ModelSpec, ny: int, nx: int) -> torch.Tensor:
     planes = [spec.incidence.eps[..., None, None]]
     for layer in spec.layers:
         if isinstance(layer, PatternedLayer):
-            p = layer.pattern
-            planes.append(layer.medium_solid.eps[..., None, None] * p
-                          + (1 - p) * layer.medium_void.eps[..., None, None])
+            solid = layer.medium_solid.eps[..., None, None]
+            p = layer.pattern.to(device=solid.device, dtype=solid.real.dtype)
+            planes.append(solid * p + (1 - p) * layer.medium_void.eps[..., None, None])
         else:
             planes.append(layer.medium.eps[..., None, None])
     planes.append(spec.transmission.eps[..., None, None])
@@ -110,7 +110,7 @@ class StackView:
                 planes.append(torch.tensor(solid, device=lattice.device))
             else:
                 layer = self.stack.layers[k - 1]
-                pattern = layer.shape_fn(lattice, self.nx, self.ny)
+                pattern = layer.shape_fn(lattice, self.nx, self.ny).to(lattice.device)
                 if self.stack.pml is not None:
                     pattern = self.stack.pml.pad(pattern, lattice)
                 planes.append(torch.where(pattern > 0.5, solid, void))

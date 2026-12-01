@@ -111,3 +111,56 @@ def test_outline_on_structure_xy_and_pml():
     xs = _contour_x(ax)
     assert ((xs - 0.7).abs().min() < 0.05) and ((xs - 1.3).abs().min() < 0.05)   # ridge |x - 1| < 0.3
     assert xs.min() > -0.1 and xs.max() < 2.1                         # nothing outside the cell
+
+
+# -- line profiles -------------------------------------------------------------
+
+def test_plot_line_along_x_and_z(fo):
+    from metarcwa.viz import plot_line
+    ax = plot_line(fo, X, 0.125, 0.35, "Ey", "imag", excitation="p", batch=(1, 0, 0))
+    ref = fo.field_xz(1, torch.tensor([0.35], dtype=DT), "Ey", excitation=(0.0, 1.0))[1, 0, 0, 0, 0]
+    assert_close(torch.as_tensor(ax.lines[0].get_ydata()), ref.imag)
+    assert ax.get_xlabel() == "x" and ax.get_ylabel() == "Im Ey"
+    ax = plot_line(fo, 5 / 64, 0.125, Z, "E", "intensity", ax=plt.figure().gca(), color="r")
+    e = fo.field_points([5] * 4, [1] * 4, Z, "E", excitation=(1.0, 0.0))[0, 0, 0]   # [Nz, 3]
+    assert_close(torch.as_tensor(ax.lines[0].get_ydata()), (e.abs() ** 2).sum(-1))
+    assert ax.lines[0].get_color() == "r"
+    assert len(ax.lines) == 1 + len(fo.interfaces)                    # profile + interface lines
+
+
+def test_plot_line_pml_and_errors():
+    from metarcwa.viz import plot_line
+    model = make_model(pml=True, theta=0.0, wavelength=(0.9,))
+    pfo = FieldObservables(Solver(model, make_config()).run(fields=True))
+    x = torch.linspace(-0.5, 2.5, 61, dtype=DT)
+    ax = plot_line(pfo, x, 0.1, 0.1, "Ey", "abs")
+    y = torch.as_tensor(ax.lines[0].get_ydata())
+    inside = (x >= -1 / 64) & (x < 2 - 1 / 64)
+    assert y[inside].isfinite().all() and y[~inside].isnan().all()
+    assert len(ax.collections) == 1                                   # PML shading
+    with pytest.raises(ValueError, match="exactly one"):
+        plot_line(pfo, x, x, 0.1)
+    with pytest.raises(ValueError, match="exactly one"):
+        plot_line(pfo, 0.1, 0.1, 0.1)
+
+
+# -- GPU -------------------------------------------------------------------------
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_viz_on_gpu(fo):
+    from metarcwa.viz import plot_eps, plot_line
+    model = make_model()
+    cfg = make_config(factorization=Factorization(), device="cuda")
+    gfo = FieldObservables(Solver(model, cfg).run(fields=True))     # moves model to the GPU
+    view = StackView(model.stack, 64, 4)
+    _, axs = plt.subplots(2, 3)
+    kw = dict(x=X, y=0.125, z=Z)
+    plot_field(gfo, "xz", "E", "intensity", reconstruct="continuous", ax=axs[0, 0], **kw)
+    plot_field(fo, "xz", "E", "intensity", reconstruct="continuous", ax=axs[1, 0], **kw)
+    assert_close(_image(axs[0, 0], (4, 64)), _image(axs[1, 0], (4, 64)))
+    plot_outline(gfo, "xz", ax=axs[0, 0], **kw)
+    plot_outline(view, "xz", ax=axs[0, 0], **kw)
+    plot_structure(view, "xy", z=0.35, ax=axs[0, 1])
+    plot_eps(view, "xz", wavelength=0.9, ax=axs[0, 2])
+    plot_eps(gfo, "xz", ax=axs[1, 2])
+    plot_line(gfo, X, 0.125, 0.35, "Ex", "abs", ax=axs[1, 1])

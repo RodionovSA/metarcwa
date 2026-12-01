@@ -131,7 +131,7 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 |------|----------------|
 | `_sampling.py` | Real-coordinate sampling: `fractional`, `pixel_index` (nearest pixel folded into the cell, metashapes `UnitCell(cartesian=True)` rule; inside flag), `sample_planes`, `plane_points` (plane points + default window), `field_series` (exact Fourier series at points, Bloch phase, `reconstruct="continuous"` via `continuous_fourier`; `nan` outside the cell under a PML) |
 | `structure.py` | `plot_structure` (StackView material ids + legend), `plot_eps` (StackView + wavelength, or FieldObservables), `plot_outline` (material-boundary contours for overlays); shared `geometry`, `sample_image`, `draw_plane`, `decorate` (PML shading, interface lines), `pick_batch` |
-| `fields.py` | `plot_field(fo, plane, component, part, which, reconstruct, excitation, batch)` |
+| `fields.py` | `plot_field(fo, plane, component, part, which, reconstruct, excitation, batch)`, `plot_line(fo, x, y, z, ...)` (profile; one of `x, y, z` an array) |
 
 Functions take `ax=None`, return `ax`; `plane="xy"` at `z`, `"xz"` at `y`, `"yz"` at `x`; `z` drawn downwards. See `docs/visualization.md`.
 
