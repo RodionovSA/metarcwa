@@ -120,7 +120,7 @@ def _grid_phase(pml: PMLSpec, kx0, ky0, k0, a1, a2, ny: int, nx: int) -> torch.T
     if pml.sy is not None:
         y = torch.arange(ny, dtype=dt, device=kx0.device) * (a2[1].abs() / ny)
         phase = phase + (k0 * ky0)[..., None, None] * y[:, None]
-    return torch.exp(1j * phase)
+    return torch.exp(1j * phase).expand(*phase.shape[:-2], ny, nx)
 
 
 def check_structure_in_physical_region(d_eps: torch.Tensor, pml: PMLSpec) -> None:

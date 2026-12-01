@@ -12,7 +12,7 @@ import pytest
 import torch
 from torch.testing import assert_close
 
-from metarcwa import (Config, Factorization, IsotropicMedium, Lattice, Layer, Model,
+from metarcwa import (Config, Factorization, FieldObservables, IsotropicMedium, Lattice, Layer, Model,
                       Observables, PML, Solver, Source, Stack)
 from metarcwa.model.nn_helpers import CallableModule
 from metarcwa.solver.background import solve_background
@@ -190,6 +190,24 @@ class TestScatteredEqualsTotal:
         sca = _obs(_model(0.5, math.pi / 2))
         for kind in ("reflection", "transmission"):
             assert_close(sca.jones(kind), tot.jones(kind), atol=1e-11, rtol=0)
+
+    @pytest.mark.parametrize("theta, phi", [(0.0, 0.0), (0.4, math.pi / 2)])
+    @pytest.mark.parametrize("tvf", [False, True])
+    def test_harmonics_along_periodic_axis(self, theta, phi, tvf):
+        """Pattern structured along the periodic axis y, n > 0, ny > 1 (the
+        grid phase is constant along y and must span the full grid)."""
+        def block(lattice, nx, ny):
+            x = ((torch.arange(nx, dtype=DT) + 0.5) / nx - 0.5) * L
+            y = ((torch.arange(ny, dtype=DT) + 0.5) / ny - 0.5) * 0.5
+            return ((x.abs() < 0.25)[None, :] & (y.abs() < 0.12)[:, None]).to(DT)
+        kw = dict(ny=16, n=2, factorization=Factorization() if tvf else None)
+        model = lambda: _model(theta, phi, shape=CallableModule(block))
+        tot = FieldObservables(Solver(model(), _config(pml_formulation="total", **kw)).run(fields=True))
+        sca = FieldObservables(Solver(model(), _config(**kw)).run(fields=True))
+        for kind in ("reflection", "transmission"):
+            assert_close(sca.jones(kind), tot.jones(kind), atol=1e-11, rtol=0)
+        z = torch.tensor([-0.1, 0.15, 0.5], dtype=DT)
+        assert_close(sca.fourier(z, "E"), tot.fourier(z, "E"), atol=1e-10, rtol=0)
 
     def test_uniform_stack(self):
         """No patterned layer: zero scattered field, specular = periodic result."""
