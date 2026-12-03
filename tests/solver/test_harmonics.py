@@ -137,3 +137,11 @@ class TestHarmonicIndexMap:
         m_flat, n_flat = harmonic_index_map(m_max, n_max, circular=True)
         r2 = (m_flat.float() / m_max) ** 2 + (n_flat.float() / n_max) ** 2
         assert (r2 <= 1.0).all()
+
+    @pytest.mark.parametrize("m_max, n_max", [(8, 0), (0, 5), (0, 0)])
+    def test_circular_degenerate_axis_is_line(self, m_max, n_max):
+        """A zero order on one axis must not empty the set (0/0 in the mask)."""
+        m_c, n_c = harmonic_index_map(m_max, n_max, circular=True)
+        m_r, n_r = harmonic_index_map(m_max, n_max, circular=False)
+        assert torch.equal(m_c, m_r) and torch.equal(n_c, n_r)
+        assert m_c.shape[0] == (2 * m_max + 1) * (2 * n_max + 1)

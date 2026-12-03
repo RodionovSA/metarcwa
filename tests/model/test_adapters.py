@@ -6,6 +6,9 @@
 # fixtures); this file locks in the new import path with a couple of smoke
 # checks.
 
+import pytest
+import torch
+
 from metarcwa.model.adapters import from_metashapes, from_dispertorch
 from metarcwa.model.nn_helpers import CallableModule
 
@@ -17,6 +20,15 @@ class TestFromMetashapes:
     def test_mask_shape(self, rect_shape_fn, lattice):
         mask = rect_shape_fn(lattice, 32, 32)
         assert mask.shape == (32, 32)
+
+    def test_soft_default_softness_is_finite(self, lattice):
+        """soft=True without softness uses one pixel (was 0 -> NaN on edges)."""
+        pytest.importorskip("metashapes")
+        from metashapes.shape import Rectangle
+        shape_fn = from_metashapes(Rectangle(center=(200, 200), size=(200, 200)), soft=True)
+        mask = shape_fn(lattice, 32, 32)
+        assert torch.isfinite(mask).all()
+        assert ((mask > 0) & (mask < 1)).any()
 
 
 class TestFromDispertorch:

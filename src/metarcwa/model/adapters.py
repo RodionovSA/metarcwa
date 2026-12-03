@@ -5,7 +5,7 @@
 from .nn_helpers import CallableModule
 
 
-def from_metashapes(shape, soft: bool = False, softness: float = 0.0) -> CallableModule:
+def from_metashapes(shape, soft: bool = False, softness: float | None = None) -> CallableModule:
     """Convert a MetaShapes ``Shape`` into a ``shape_fn(lattice, nx, ny)`` callable.
 
     The returned ``CallableModule`` registers ``shape`` as a submodule so its
@@ -19,8 +19,9 @@ def from_metashapes(shape, soft: bool = False, softness: float = 0.0) -> Callabl
     soft : bool
         If ``True``, use a smooth (differentiable) transition at the
         shape boundary instead of a hard 0/1 step.
-    softness : float
-        Controls boundary smoothing width when ``soft=True``.
+    softness : float or None
+        Edge scale of the sigmoid when ``soft=True``, in the lattice's length
+        units. ``None`` (default): one pixel.
 
     Returns
     -------

@@ -7,7 +7,7 @@ where = ["src"]
 
 [project]
 name = "metarcwa"
-version = "0.8.0"
+version = "0.8.5"
 description = "Differentiable, GPU-accelerated RCWA in PyTorch for metasurfaces and periodic photonic structures"
 readme = "README.md"
 requires-python = ">=3.12"

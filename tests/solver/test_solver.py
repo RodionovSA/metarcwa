@@ -179,6 +179,21 @@ class TestSolverInit:
         solver = Solver(_make_model("cpu"), Config(m=1, n=1))
         assert solver.model_spec.wavelength.device.type == "cpu"
 
+    def test_grid_checked_after_attribute_assignment(self, device):
+        """Fields set after construction skip __post_init__; Solver re-checks."""
+        cfg = Config(m=1, n=1)
+        cfg.ny, cfg.n = 1, 1
+        with pytest.raises(ValueError, match="ny=1 too small for n=1"):
+            Solver(_make_model(device), cfg)
+
+    @pytest.mark.parametrize("kwargs, match", [
+        ({"truncation": "square"}, "truncation='square' not supported"),
+        ({"m": -1}, "m=-1 must be >= 0"),
+    ])
+    def test_config_rejects_invalid_truncation(self, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            Config(**kwargs)
+
 
 # ---------------------------------------------------------------------------
 # run()

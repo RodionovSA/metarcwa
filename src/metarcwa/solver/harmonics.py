@@ -41,6 +41,7 @@ def harmonic_index_map(m_max: int, n_max: int, circular: bool = False, device="c
         Max harmonic order along a1/a2.
     circular : bool
         Elliptical truncation ``(m/m_max)^2 + (n/n_max)^2 <= 1`` if True, else rectangular.
+        With ``m_max == 0`` or ``n_max == 0`` both give the same 1D line.
     device : torch.device or str, optional
         Output device.
 
@@ -57,7 +58,7 @@ def harmonic_index_map(m_max: int, n_max: int, circular: bool = False, device="c
     #   axis 1 (cols) -> m  (a1 / x direction)
     N, M = torch.meshgrid(n, m, indexing="ij")
 
-    if circular:
+    if circular and m_max > 0 and n_max > 0:
         mask = (M / m_max) ** 2 + (N / n_max) ** 2 <= 1.0
     else:
         mask = torch.ones_like(M, dtype=torch.bool)

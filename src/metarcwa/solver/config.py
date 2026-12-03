@@ -270,6 +270,7 @@ class Config:
     pml_factorization:    str                 = "laurent"     # "laurent" | "inverse"
     pml_formulation:      str                 = "scattered"   # "scattered" | "total"
 
+    _TRUNCATIONS = ("circular", "rectangular")
     _MODESOLVERS = ("eig", "matexp")
     _MATEXP_GAP_MODES = ("mean", "max", "vacuum")
     _PML_FACTORIZATIONS = ("laurent", "inverse")
@@ -303,14 +304,38 @@ class Config:
                 f"must be one of {Config._PML_FORMULATIONS}."
             )
 
+        self.validate()
+
+    def validate(self) -> None:
+        """
+        Check the harmonic truncation against the real-space grid.
+
+        Runs in ``__post_init__`` and again when a solver is built, so
+        fields assigned after construction are checked too.
+
+        Raises
+        ------
+        ValueError
+            Unknown ``truncation``, negative ``m``/``n``, or a grid too small
+            for the truncation (``nx < 2m+1`` or ``ny < 2n+1``).
+        """
+        if self.truncation not in Config._TRUNCATIONS:
+            raise ValueError(
+                f"truncation={self.truncation!r} not supported; must be one "
+                f"of {Config._TRUNCATIONS}."
+            )
+
+        for label, m_max in (("m", self.m), ("n", self.n)):
+            if m_max < 0:
+                raise ValueError(f"{label}={m_max} must be >= 0.")
+
         # Harmonic truncation vs. real-space grid: the convolution matrix
         # (convolution.py) indexes eps_hat modulo (nx, ny). Once the harmonic
         # span 2*m+1 (or 2*n+1) exceeds the grid, distinct harmonics alias
         # onto the same Fourier bin and the convolution matrix becomes
         # exactly singular -- surfaces downstream as a cryptic
         # torch.linalg.inv/solve "singular matrix" error deep in the modal
-        # solve. Catch it here instead, at Config construction time (this
-        # also fires on every dataclasses.replace(...)).
+        # solve. Catch it here instead.
         for label, m_max, grid in (("m", self.m, self.nx), ("n", self.n, self.ny)):
             span = 2 * m_max + 1
             if span > grid:

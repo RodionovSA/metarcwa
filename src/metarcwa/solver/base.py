@@ -96,6 +96,7 @@ def build_layersolver(model_spec: ModelSpec, config: Config) -> LayerSolver:
     LayerSolver
         Pre-initialised layer-level modal solver / S-matrix assembler.
     """
+    config.validate()
     pml = model_spec.pml
     kx0, ky0 = model_spec.kx0, model_spec.ky0
     if pml is not None:
