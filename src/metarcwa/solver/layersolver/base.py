@@ -368,15 +368,14 @@ class LayerSolver:
             eps_grid, pattern = self.eps_grid(layer)
 
             if self.tvf is not None:
-                if layer.pattern.ndim > 2:
-                    raise NotImplementedError(
-                        "TVF factorization of a batched pattern "
-                        f"{tuple(layer.pattern.shape)} ([*G, Ny, Nx]) is not supported; "
-                        "use factorization=None or one pattern [Ny, Nx] per solve."
-                    )
                 # TVF is geometry-only (detached, sign/scale-invariant in the A-blocks):
-                # compute once from the pattern mask, [1, Ny, Nx], not per wavelength.
-                tvf_fields = self.tvf.compute(pattern.reshape(1, *pattern.shape[-2:]))
+                # computed once per distinct pattern of the batch G, not per
+                # wavelength/angle, then gathered back onto the eps_grid layout.
+                ny, nx = pattern.shape[-2:]
+                flat = pattern.detach().reshape(-1, ny * nx)
+                uniq, inv = torch.unique(flat, dim=0, return_inverse=True)
+                Tx, Ty = self.tvf.compute(uniq.reshape(-1, ny, nx))     # [U, Ny, Nx]
+                tvf_fields = tuple(t[inv].reshape(pattern.shape) for t in (Tx, Ty))
             else:
                 tvf_fields = None
 

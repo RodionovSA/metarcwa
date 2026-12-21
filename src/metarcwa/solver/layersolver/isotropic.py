@@ -28,8 +28,10 @@ Four internal builders, one combiner, and one top-level entry point:
       Top-level entry: builds ε_conv once and returns both operators.
       ``kx``/``ky`` are ``[..., Nh]`` tensors (wrapped as DIAG) or ``Block``s.
       ``tvf_fields`` is a precomputed ``(Tx, Ty)`` pair, not a ``TVF``
-      instance — callers compute the field once (see ``LayerSolver._patterned``)
-      and may pass a batch-1 field that broadcasts against a batched ε_conv.
+      instance — callers compute the field once per geometry (see
+      ``LayerSolver._patterned``), aligned with ``epsilon_grid``
+      (``[*G, 1, 1, 1, Ny, Nx]``), and it broadcasts against the
+      wavelength/angle axes of ε_conv.
 
 All functions use the exp(−j ω t) time convention.
 """
@@ -93,9 +95,10 @@ def compute_A(Tx: torch.Tensor, Ty: torch.Tensor,
 
     Parameters
     ----------
-    Tx, Ty : tangent vector field components, shape [B, Ny, Nx].
-             B may be 1 (wavelength-independent field, broadcast downstream)
-             or match the batch of epsilon_conv.
+    Tx, Ty : torch.Tensor
+        Tangent vector field components, shape ``[..., Ny, Nx]``, aligned
+        with the permittivity grid (``[*G, 1, 1, 1, Ny, Nx]``: one field per
+        geometry, broadcast over wavelength and angle).
     m_flat : torch.Tensor
         Integer harmonic indices along x, shape ``[Nh]``.
     n_flat : torch.Tensor
@@ -261,10 +264,11 @@ def compute_isotropic(epsilon_grid: torch.Tensor,
         Block — DIAG ``[..., Nh]`` or DENSE ``[..., Nh, Nh]``.
     ky : torch.Tensor or Block
         y-components, same conventions as ``kx``.
-    tvf_fields: Tx, Ty tangent vector field components, shape [B, Ny, Nx].
-             B may be 1 (wavelength-independent field, broadcast downstream)
-             or match the batch of epsilon_conv. ``None`` (default) uses the plain 
-             Laurent rule (no correction).
+    tvf_fields : (torch.Tensor, torch.Tensor) or None
+        Tangent vector field components ``(Tx, Ty)``, shape ``[..., Ny, Nx]``,
+        aligned with ``epsilon_grid`` (``[*G, 1, 1, 1, Ny, Nx]``, broadcast
+        over wavelength and angle). ``None`` (default) uses the plain Laurent
+        rule (no correction).
     return_parts : bool, optional
         Also return the convolution matrix ``[[eps]]`` and the TVF
         correction ``Qfact = Q - Q0`` (``None`` without TVF), i.e.

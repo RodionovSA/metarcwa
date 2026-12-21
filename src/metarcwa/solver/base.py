@@ -139,7 +139,8 @@ def build_layersolver(model_spec: ModelSpec, config: Config) -> LayerSolver:
                   f.alpha, f.beta, f.gamma, f.steps,
                   newton_chunk_size=f.newton_chunk_size,
                   newton_cg_max_iter=f.newton_cg_max_iter,
-                  newton_cg_tol=f.newton_cg_tol)
+                  newton_cg_tol=f.newton_cg_tol,
+                  batch_chunk_size=f.batch_chunk_size)
     else:
         tvf = None
 

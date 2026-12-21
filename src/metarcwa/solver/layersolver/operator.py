@@ -148,8 +148,9 @@ class ModalOperator:
         Source data of a patterned layer, kept only under the PML
         scattered-field formulation. ``None`` otherwise.
     tvf_fields : (torch.Tensor, torch.Tensor) or None
-        TVF tangent field ``(Tx, Ty)``, ``[1, Ny, Nx]``, the factorization of
-        a patterned layer was built from. ``None`` without a factorization.
+        TVF tangent field ``(Tx, Ty)``, ``[*G, 1, 1, 1, Ny, Nx]`` (aligned
+        with the layer's ``eps_grid``), the factorization of a patterned
+        layer was built from. ``None`` without a factorization.
     """
     lam: torch.Tensor
     W: Block2x2

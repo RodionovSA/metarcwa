@@ -290,7 +290,7 @@ def normal_projector(tvf_fields, m_flat: torch.Tensor, n_flat: torch.Tensor):
     Returns
     -------
     tuple of torch.Tensor
-        ``(Axx, Axy, Ayx, Ayy)``, ``[1, Nh, Nh]`` each.
+        ``(Axx, Axy, Ayx, Ayy)``, ``[*G, 1, 1, 1, Nh, Nh]`` each.
     """
     return tuple(b.data for b in compute_A(*tvf_fields, m_flat, n_flat))
 

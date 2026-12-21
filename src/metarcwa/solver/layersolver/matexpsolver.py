@@ -397,8 +397,9 @@ class TransferOperator:
         Source data of the layer, kept only under the PML scattered-field
         formulation. ``None`` otherwise.
     tvf_fields : (torch.Tensor, torch.Tensor) or None
-        TVF tangent field ``(Tx, Ty)``, ``[1, Ny, Nx]``, the factorization of
-        the layer was built from. ``None`` without a factorization.
+        TVF tangent field ``(Tx, Ty)``, ``[*G, 1, 1, 1, Ny, Nx]`` (aligned
+        with the layer's ``eps_grid``), the factorization of the layer was
+        built from. ``None`` without a factorization.
     """
     P: Block2x2
     Q: Block2x2

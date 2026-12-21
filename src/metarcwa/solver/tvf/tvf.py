@@ -93,6 +93,10 @@ class TVF:
     newton_cg_tol : float
         CG relative-residual stop tolerance, forwarded to ``NewtonCG`` only;
         ignored for other optimizers. Default ``1e-8``.
+    batch_chunk_size : int or None
+        Fields solved together by :meth:`compute`; a batch ``[B, Ny, Nx]``
+        is split into chunks of this size along ``B``. ``None`` (default)
+        solves the whole batch at once.
     """
 
     METHODS = ("Jones", "Pol", "Normal", "Jones_direct")
@@ -112,6 +116,7 @@ class TVF:
         newton_chunk_size: int | None = None,
         newton_cg_max_iter: int | None = None,
         newton_cg_tol: float = 1e-8,
+        batch_chunk_size: int | None = None,
     ):
         if method not in self.METHODS:
             raise ValueError(
@@ -137,6 +142,7 @@ class TVF:
         self.beta  = 0.05 if beta is None else beta
         self.gamma = 0.05 if gamma is None else gamma
         self.steps = steps
+        self.batch_chunk_size = batch_chunk_size
 
     def _prepare_field(
         self, field: torch.Tensor
@@ -322,7 +328,11 @@ class TVF:
         Ty : torch.Tensor
             y-component of TVF. Shape ``[B, Ny, Nx]``. Same dtype as ``Tx``.
         """
-        optimized = self._optimize(field)    # [B, Ny, Nx, 2] complex
+        if self.batch_chunk_size is None:
+            optimized = self._optimize(field)                            # [B, Ny, Nx, 2] complex
+        else:
+            optimized = torch.cat([self._optimize(f)
+                                   for f in field.split(self.batch_chunk_size)])
 
         if self.method == "Jones":
             # Apply Jones normalization to the real part of the optimized field.

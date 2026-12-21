@@ -124,9 +124,99 @@ def test_broadcast_singleton_layer_batch():
         assert_close(S11[g], _dense(Solver(_model(r, 0.27), cfg).run())[0])
 
 
-def test_tvf_batched_pattern_raises():
-    with pytest.raises(NotImplementedError, match="batched pattern"):
-        Solver(_model(torch.tensor(RADII, dtype=DT)), _config(factorization=Factorization()))
+# -- batched TVF ----------------------------------------------------------------
+
+def _tvf(modesolver=None, **kw):
+    return _config(modesolver=modesolver, factorization=Factorization(**kw))
+
+
+def test_tvf_singleton_batch_equals_unbatched():
+    cfg = _tvf()
+    S1 = _dense(Solver(_model(torch.tensor([RADII[1]], dtype=DT)), cfg).run())[0]
+    S0 = _dense(Solver(_model(RADII[1]), cfg).run())[0]
+    assert S1.shape == (1, *S0.shape)
+    assert_close(S1[0], S0)
+
+
+@pytest.mark.parametrize("modesolver", ["eig", "matexp"])
+def test_tvf_batched_equals_loop(modesolver):
+    cfg = _tvf(modesolver)
+    sol = Solver(_model(torch.tensor(RADII, dtype=DT)), cfg).run()
+    S11, S21 = _dense(sol)
+    J = _jones(sol)
+    for g, r in enumerate(RADII):
+        ref = Solver(_model(r), cfg).run()
+        R11, R21 = _dense(ref)
+        assert_close(S11[g], R11)
+        assert_close(S21[g], R21)
+        assert_close(J[:, g], _jones(ref))
+
+
+def test_tvf_broadcast_geometry_between_layers():
+    cfg = _tvf()
+    r_top = torch.tensor([RADII, [0.2, 0.28, 0.1]], dtype=DT)
+    r_bot = torch.tensor([0.3, 0.12, 0.22], dtype=DT)
+    S11 = _dense(Solver(_model(r_top, r_bot), cfg).run())[0]
+    for i in range(2):
+        for j in range(3):
+            ref = _dense(Solver(_model(float(r_top[i, j]), float(r_bot[j])), cfg).run())[0]
+            assert_close(S11[i, j], ref)
+
+
+def test_tvf_once_per_unique_pattern(monkeypatch):
+    """Duplicates are merged and wavelength/angle sweeps add no TVF solves."""
+    from metarcwa.solver.tvf.tvf import TVF
+    solved = []
+    original = TVF._optimize
+
+    def spy(self, field):
+        solved.append(field.shape[0])
+        return original(self, field)
+
+    monkeypatch.setattr(TVF, "_optimize", spy)
+    radii = torch.tensor([RADII[0], RADII[1], RADII[0], RADII[2], RADII[1]], dtype=DT)
+    sol = Solver(_model(radii), _tvf(batch_chunk_size=None)).run()
+    assert solved == [3]                          # 3 unique patterns, 2 wavelengths x 2 angles
+    S11 = _dense(sol)[0]
+    assert torch.equal(S11[0], S11[2]) and torch.equal(S11[1], S11[4])
+
+    solved.clear()
+    Solver(_model(RADII[0]), _tvf()).run()
+    assert solved == [1]
+
+
+def test_tvf_chunk_size_invariant():
+    radii = torch.tensor(RADII, dtype=DT)
+    ref = _dense(Solver(_model(radii), _tvf(batch_chunk_size=1)).run())[0]
+    for chunk in (2, None):
+        assert_close(_dense(Solver(_model(radii), _tvf(batch_chunk_size=chunk)).run())[0], ref)
+
+
+def test_tvf_continuous_fields_batched_equals_loop():
+    cfg = _tvf()
+    fo = FieldObservables(Solver(_model(torch.tensor(RADII, dtype=DT)), cfg).run(fields=True))
+    xy = fo.field_xy(Z, ("Ex", "Ey"), reconstruct="continuous")
+    et, dn = fo.continuous_fourier(Z)
+    for g, r in enumerate(RADII):
+        ref = FieldObservables(Solver(_model(r), cfg).run(fields=True))
+        assert_close(xy[g], ref.field_xy(Z, ("Ex", "Ey"), reconstruct="continuous"))
+        ret, rdn = ref.continuous_fourier(Z)
+        assert_close(et[g], ret)
+        assert_close(dn[g], rdn)
+
+
+def test_batch_chunk_size_config(tmp_path):
+    cfg = _tvf(batch_chunk_size=4)
+    path = tmp_path / "config.yaml"
+    cfg.to_yaml(path)
+    assert Config.from_yaml(path).factorization.batch_chunk_size == 4
+    cfg = _tvf(batch_chunk_size=None)
+    cfg.to_yaml(path)
+    assert Config.from_yaml(path).factorization.batch_chunk_size is None
+    assert Factorization().batch_chunk_size == 1
+    for bad in (0, -1, 1.5, True):
+        with pytest.raises(ValueError, match="batch_chunk_size"):
+            Factorization(batch_chunk_size=bad)
 
 
 # -- reprepare and autograd ---------------------------------------------------
@@ -190,6 +280,15 @@ def test_pml_scattered_batched_equals_loop(modesolver):
         ref = Observables(Solver(_pml_model(w), cfg).run())
         assert_close(J[:, g], torch.stack([ref.jones("reflection"), ref.jones("transmission")]))
         assert_close(ext[g], ref.extinction())
+
+
+def test_pml_scattered_tvf_batched_equals_loop():
+    widths = (0.1, 0.2, 0.3)
+    cfg = _pml_config(factorization=Factorization())
+    obs = Observables(Solver(_pml_model(widths), cfg).run())
+    J = obs.jones("transmission")
+    for g, w in enumerate(widths):
+        assert_close(J[g], Observables(Solver(_pml_model(w), cfg).run()).jones("transmission"))
 
 
 # -- fields -------------------------------------------------------------------

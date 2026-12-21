@@ -86,6 +86,14 @@ class Factorization:
         typically not converge much below ``~1e-6`` regardless of this
         setting. A ``RuntimeWarning`` is raised if ``newton_cg_max_iter`` is
         exhausted before convergence.
+    batch_chunk_size : int or None
+        Number of distinct patterns whose TVF is solved together for a layer
+        with a batched pattern ``[*G, Ny, Nx]``. The TVF is computed once per
+        unique pattern (repeated patterns are merged) and never per
+        wavelength or angle; the optimizer's memory grows linearly with the
+        number of patterns solved at once. Default ``1`` (one pattern at a
+        time, the peak memory of a single geometry); ``None`` solves all
+        unique patterns of the layer at once.
     """
 
     method: str                    = "Jones"    # "Normal" | "Pol" | "Jones" | "Jones_direct"
@@ -97,6 +105,16 @@ class Factorization:
     newton_chunk_size: int | None  = 64
     newton_cg_max_iter: int | None = None
     newton_cg_tol: float           = 1e-8
+    batch_chunk_size: int | None   = 1
+
+    def __post_init__(self) -> None:
+        if self.batch_chunk_size is not None and (
+                isinstance(self.batch_chunk_size, bool)
+                or not isinstance(self.batch_chunk_size, int)
+                or self.batch_chunk_size < 1):
+            raise ValueError(
+                f"batch_chunk_size={self.batch_chunk_size!r} must be a positive int or None."
+            )
 
     def to_dict(self) -> dict:
         return {
@@ -109,6 +127,7 @@ class Factorization:
             "newton_chunk_size": self.newton_chunk_size,
             "newton_cg_max_iter": self.newton_cg_max_iter,
             "newton_cg_tol": self.newton_cg_tol,
+            "batch_chunk_size": self.batch_chunk_size,
         }
 
     @classmethod
