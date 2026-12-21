@@ -182,10 +182,9 @@ def layer_source(source: SourceData, i: int, bg: BackgroundField,
     """
     qfact = source.qfact
     ny, nx = source.d_eps.shape[-2:]
-    d_eps = source.d_eps.reshape(-1, 1, 1, ny, nx)                # [N_wl,1,1,Ny,Nx]
     k0 = 2 * torch.pi / bg.wavelength                             # [N_wl,1,1]
-    phase = _grid_phase(pml, bg.kx0, bg.ky0, k0, a1, a2, ny, nx)   # [*B,Ny,Nx]
-    g_hat = torch.fft.fft2(d_eps * phase, norm="forward")
+    phase = _grid_phase(pml, bg.kx0, bg.ky0, k0, a1, a2, ny, nx)   # [*S,Ny,Nx]
+    g_hat = torch.fft.fft2(source.d_eps * phase, norm="forward")   # [*G,*S,Ny,Nx]
     g = g_hat[..., n_flat % ny, m_flat % nx][..., None]          # [*B,Nh,1]
 
     h = solve_vec(source.eps_conv, g)                             # [[eps]]^-1 g
@@ -243,17 +242,16 @@ def modal_affine(op: ModalOperator, background: Background, src: SourceTerms) ->
     are carried through the two boundary factors by the extended star.
     """
     Nh2 = op.lam.shape[-1]
-    k0 = 2 * torch.pi / background.wvl.reshape(-1, *([1] * (op.lam.ndim - 1)))
-    d = k0 * op.thickness                                         # [N_wl,1,..,1]
+    d = (2 * torch.pi / background.wvl * op.thickness)[..., None, None]   # [N_wl,1,1,1,1]
     q = phi_solve(op, src.f)                                      # [*B,4Nh,4]
     gp, gm = q[..., :Nh2, :], q[..., Nh2:, :]
     lam = op.lam[..., :, None]                                    # [*B,2Nh,1]
     mu = src.lam_bg[..., None, None]                              # [*B,1,1]
     zero = torch.zeros_like(mu)
-    eR = torch.cat([gp[..., :2] * exp_integral(mu, lam, d[..., None]),
-                    gp[..., 2:] * exp_integral(zero, lam + mu, d[..., None])], dim=-1)
-    eL = torch.cat([-gm[..., :2] * exp_integral(lam + mu, zero, d[..., None]),
-                    -gm[..., 2:] * exp_integral(lam, mu, d[..., None])], dim=-1)
+    eR = torch.cat([gp[..., :2] * exp_integral(mu, lam, d),
+                    gp[..., 2:] * exp_integral(zero, lam + mu, d)], dim=-1)
+    eL = torch.cat([-gm[..., :2] * exp_integral(lam + mu, zero, d),
+                    -gm[..., 2:] * exp_integral(lam, mu, d)], dim=-1)
     core = AffineS(S_prop(op.lam, background.wvl, op.thickness), eL, eR)
     return _sandwich(core, background, op.W, op.V)
 
@@ -277,7 +275,7 @@ def _affine_slice(op: TransferOperator, src: SourceTerms, k0, h) -> AffineS:
     batch = torch.broadcast_shapes(A.shape[:-2], f.shape[:-2])
     A, f = A.expand(*batch, *A.shape[-2:]), f.expand(*batch, *f.shape[-2:])
     mu = src.lam_bg.expand(batch)
-    kh = (k0 * h).reshape(*k0.shape, *([1] * (len(batch) - k0.ndim))).expand(batch)
+    kh = (k0 * h).expand(batch)
     gamma = torch.stack([mu, mu, -mu, -mu], dim=-1)               # [*B,4]
     n4 = 4 * Nh
     aug = torch.zeros(*batch, n4 + 4, n4 + 4, dtype=A.dtype, device=A.device)
@@ -333,8 +331,7 @@ def transfer_affine(op: TransferOperator, background: Background, src: SourceTer
     n = slice_count(op.lam_bound, k0, op.thickness, op.config)
     h = op.thickness / n
     base = _affine_slice(op, src, k0, h)
-    k0b = k0.reshape(-1, *([1] * (src.lam_bg.ndim - 1)))
-    phi = lambda slices: (torch.exp(src.lam_bg * k0b * h * slices))[..., None, None]
+    phi = lambda slices: (torch.exp(src.lam_bg * k0 * h * slices))[..., None, None]
 
     def join(left, right, left_len, right_len):
         return _shift(left, phi(right_len), forward=False).star(

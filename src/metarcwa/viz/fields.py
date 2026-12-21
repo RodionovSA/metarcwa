@@ -37,7 +37,7 @@ def plot_field(fo: FieldObservables, plane: str = "xz", component: str = "Ex",
     excitation : {"s", "p"} or array_like, default "s"
         Unit s or p incidence, or amplitudes ``(a_s, a_p)``, ``[..., 2]``.
     batch : tuple of int, optional
-        Index into the batch axes ``[*excitation batch, N_wl, N_theta, N_phi]``.
+        Index into the batch axes ``[*excitation batch, *G, N_wl, N_theta, N_phi]``.
     colorbar : bool, default True
         Add a colorbar.
     **kwargs

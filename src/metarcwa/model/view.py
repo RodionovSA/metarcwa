@@ -3,12 +3,13 @@
 
 import torch
 
+from .._batch import align_pattern, align_wavelength
 from .base import ModelSpec
 from .stack import Stack, StackSpec
 from .medium import Medium
 from .layer import PatternedLayer
 
-def eps_planes(spec: StackSpec | ModelSpec, ny: int, nx: int) -> torch.Tensor:
+def eps_planes(spec: StackSpec | ModelSpec, ny: int, nx: int, sweep_ndim: int = 1) -> torch.Tensor:
     """Permittivity plane per element (incidence, *layers, transmission).
 
     Patterned layers blend ``eps_solid * pattern + eps_void * (1 - pattern)``.
@@ -19,22 +20,28 @@ def eps_planes(spec: StackSpec | ModelSpec, ny: int, nx: int) -> torch.Tensor:
         Resolved stack.
     ny, nx : int
         Pattern grid.
+    sweep_ndim : int, default 1
+        Sweep axes after the geometry axes, wavelength first: ``1`` gives
+        ``[*G, N_wl]``, ``3`` the solver batch ``[*G, N_wl, 1, 1]``.
 
     Returns
     -------
     torch.Tensor
-        ``[L+2, *B, ny, nx]``, complex; ``B`` the broadcast of the permittivity
-        and pattern batch shapes.
+        ``[L+2, *G, N_wl, (1, 1,) ny, nx]``, complex; ``G`` the broadcast of
+        the pattern batch shapes.
     """
-    planes = [spec.incidence.eps[..., None, None]]
+    def eps(medium):
+        return align_wavelength(medium.eps, sweep_ndim)[..., None, None]
+
+    planes = [eps(spec.incidence)]
     for layer in spec.layers:
         if isinstance(layer, PatternedLayer):
-            solid = layer.medium_solid.eps[..., None, None]
-            p = layer.pattern.to(device=solid.device, dtype=solid.real.dtype)
-            planes.append(solid * p + (1 - p) * layer.medium_void.eps[..., None, None])
+            solid = eps(layer.medium_solid)
+            p = align_pattern(layer.pattern.to(device=solid.device, dtype=solid.real.dtype), sweep_ndim)
+            planes.append(solid * p + (1 - p) * eps(layer.medium_void))
         else:
-            planes.append(layer.medium.eps[..., None, None])
-    planes.append(spec.transmission.eps[..., None, None])
+            planes.append(eps(layer.medium))
+    planes.append(eps(spec.transmission))
     shape = torch.broadcast_shapes(*(p.shape for p in planes), (ny, nx))
     return torch.stack([p.expand(shape) for p in planes])
 
@@ -119,7 +126,7 @@ class StackView:
         return planes, media
 
     def _eps_planes(self, wavelength) -> torch.Tensor:
-        """Permittivity plane per element, ``[L+2, *B, ny, nx]``, ``B = broadcast(N_wl, G)``."""
+        """Permittivity plane per element, ``[L+2, *G, N_wl, ny, nx]``."""
         wavelength = torch.as_tensor(wavelength, dtype=self.stack.lattice.dtype,
                                      device=self.stack.lattice.device).reshape(-1)
         return eps_planes(self.stack.spec(wavelength, self.nx, self.ny), self.ny, self.nx)
@@ -172,16 +179,16 @@ class StackView:
         Returns
         -------
         torch.Tensor
-            ``[*B, Nz, ny, nx]``, complex, ``B = broadcast(N_wl, G)``.
+            ``[*G, N_wl, Nz, ny, nx]``, complex.
         """
         return self._eps_planes(wavelength)[self.element_index(z)].movedim(0, -3)
 
     def eps_xz(self, j: int, z, wavelength) -> torch.Tensor:
-        """Permittivity on grid row ``j`` (along ``a1``), ``[*B, Nz, nx]``.
+        """Permittivity on grid row ``j`` (along ``a1``), ``[*G, N_wl, Nz, nx]``.
         Parameters as in :meth:`eps_xy`."""
         return self._eps_planes(wavelength)[..., j, :][self.element_index(z)].movedim(0, -2)
 
     def eps_yz(self, i: int, z, wavelength) -> torch.Tensor:
-        """Permittivity on grid column ``i`` (along ``a2``), ``[*B, Nz, ny]``.
+        """Permittivity on grid column ``i`` (along ``a2``), ``[*G, N_wl, Nz, ny]``.
         Parameters as in :meth:`eps_xy`."""
         return self._eps_planes(wavelength)[..., :, i][self.element_index(z)].movedim(0, -2)

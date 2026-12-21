@@ -51,6 +51,7 @@ from dataclasses import dataclass
 
 import torch
 
+from metarcwa._batch import align_wavelength
 from metarcwa.model.base import ModelSpec
 from metarcwa.model.layer import HomogeneousLayer, PatternedLayer
 from metarcwa.model.medium import IsotropicMediumSpec, MediumSpec
@@ -197,7 +198,7 @@ def solve_background(model_spec: ModelSpec, grazing_eps_reg: float = 0.0,
     n_el = len(elements)
     L = n_el - 2
     I = [S_boundary(W_l[i], V_l[i], W_l[i + 1], V_l[i + 1]) for i in range(n_el - 1)]
-    P = [None] + [S_prop(lam_l[i], wvl, thick_l[i]) for i in range(1, L + 1)] + [None]
+    P = [None] + [S_prop(lam_l[i], align_wavelength(wvl), thick_l[i]) for i in range(1, L + 1)] + [None]
 
     # SL[i]: everything left of element i's left face; SR[i]: right of its right face.
     SL = [None] * n_el
@@ -226,7 +227,7 @@ def solve_background(model_spec: ModelSpec, grazing_eps_reg: float = 0.0,
     c_minus.append(torch.zeros_like(c_plus[-1]))
 
     return BackgroundField(
-        kx0=kx0, ky0=ky0, wavelength=wvl.reshape(-1, 1, 1),
+        kx0=kx0, ky0=ky0, wavelength=align_wavelength(wvl),
         eps=tuple(eps_l), lam=tuple(l[..., 0] for l in lam_l),
         V=tuple(V.to_dense(1) for V in V_l),
         c_plus=tuple(c_plus), c_minus=tuple(c_minus), thickness=tuple(thick_l),

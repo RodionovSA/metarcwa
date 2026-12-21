@@ -15,6 +15,10 @@ the first layer; the layers follow in order, so layer ``i`` (``ops`` index
 is on the pattern grid ``(Config.ny, Config.nx)``: pixel ``(j, i)`` sits at
 ``r = (i / nx) a1 + (j / ny) a2``. Cuts and points are given by grid indices.
 
+Shapes start with the batch ``*B = [*G, N_wl, N_theta, N_phi]``: the
+geometry batch of the patterns, then the source sweep (see
+:mod:`metarcwa.observables.base`).
+
 Components are ``Ex, Ey, Ez, Hx, Hy, Hz`` where ``H`` is the normalized
 magnetic field ``U`` (``H_SI = j sqrt(eps0/mu0) U``). The last axis of every
 result is the excitation (unit s, p incident wave) unless an
@@ -109,14 +113,17 @@ class FieldObservables(Observables):
                          device=self.fields.excitation.device)
         return torch.stack([z0, *(z0 + torch.as_tensor(op.thickness) for op in ops[1:-1])]).cumsum(0)
 
-    def _k0(self, ndim: int) -> torch.Tensor:
-        """``2 pi / wavelength`` shaped to broadcast against ``ndim`` batch dims."""
-        wvl = self.modal.prepared.layersolver.wvl
-        return 2 * torch.pi / wvl.reshape(-1, *([1] * (ndim - 1)))
+    @property
+    def _k0(self) -> torch.Tensor:
+        """``2 pi / wavelength`` on the sweep's wavelength axis, ``[N_wl, 1, 1]``."""
+        return 2 * torch.pi / self.modal.prepared.layersolver.wvl
 
     @property
     def _batch(self) -> torch.Size:
-        return self.fields.excitation.shape[:-2]
+        """Full batch ``[*G, N_wl, N_theta, N_phi]`` (the excitation has no ``G``)."""
+        fs = self.fields
+        return torch.broadcast_shapes(*(t.shape[:-2] for t in (fs.excitation, fs.reflected,
+                                                               fs.transmitted)))
 
     # -- per-element data --------------------------------------------------
 
@@ -167,9 +174,9 @@ class FieldObservables(Observables):
         data = self._element_coefficients(k)
         if isinstance(op, TransferOperator):
             h, psi_slices, src = data
-            return transfer_field(op, h, psi_slices, self._k0(psi_slices.ndim - 3), z, src)
+            return transfer_field(op, h, psi_slices, self._k0, z, src)
         b_plus, b_minus, z_minus, q, src = data
-        k0 = self._k0(op.lam.ndim - 1)
+        k0 = self._k0
         psi = modal_field(op.lam, op.W, op.V, b_plus, b_minus, z_minus, k0, z)
         if q is not None:
             psi = psi + modal_particular(op.lam, op.W, op.V, q, src.lam_bg, op.thickness, k0, z)
@@ -180,7 +187,7 @@ class FieldObservables(Observables):
         # Batch dims are added before factorizing: lu_solve gives wrong
         # results on reshaped LU factors (column-major strides).
         lead = len(self._batch)
-        conv = conv.reshape(*conv.shape[:-2], *([1] * (lead - (conv.ndim - 2))), *conv.shape[-2:])
+        conv = conv.reshape(*([1] * (lead - (conv.ndim - 2))), *conv.shape)
         LU, piv = torch.linalg.lu_factor(conv)
 
         def solve(v):
@@ -211,9 +218,11 @@ class FieldObservables(Observables):
             solve = self._lu_solver(conv)
         else:
             eps = _regularize_eps(getattr(element, "medium", element).eps, ls.config.grazing_eps_reg)
+            eps = ls.align_wavelength(eps)
+            lead = len(self._batch)
 
             def solve(v):
-                return v / eps.reshape(eps.shape + (1,) * (v.ndim - eps.ndim))
+                return v / eps.reshape(eps.shape + (1,) * (v.ndim - lead))
         self._eps[k] = solve
         return solve
 
@@ -226,9 +235,7 @@ class FieldObservables(Observables):
         out = None
         if tvf is not None:
             ls = self.modal.prepared.layersolver
-            eps = to_complex(ls.eps_grid(self._element_spec(k))[0])   # [*E, ny, nx]
-            lead = len(self._batch)
-            eps = eps.reshape(*eps.shape[:-2], *([1] * (lead - (eps.ndim - 2))), *eps.shape[-2:])
+            eps = to_complex(ls.eps_grid(self._element_spec(k))[0])   # [*G, N_wl, 1, 1, ny, nx]
             inv = convolution_matrix(1.0 / eps, ls.m_flat, ls.n_flat)
             out = (normal_projector(tvf, ls.m_flat, ls.n_flat), self._lu_solver(inv), eps)
         self._fact[k] = out
@@ -532,7 +539,7 @@ class FieldObservables(Observables):
             if bloch:
                 i0 = specular_index(ls.m_flat, ls.n_flat)
                 kx, ky = ls.kx[..., i0], ls.ky[..., i0]
-                k0 = self._k0(kx.ndim)
+                k0 = self._k0
                 pad = (1,) * X.ndim
                 arg = (k0 * kx).reshape(*kx.shape, *pad) * X + (k0 * ky).reshape(*ky.shape, *pad) * Y
                 f = f * self._place(torch.exp(1j * arg), pix, zipped).to(f.dtype)
@@ -693,21 +700,19 @@ class FieldObservables(Observables):
         """
         ls = self.modal.prepared.layersolver
         ny, nx = ls.config.ny, ls.config.nx
-        lead = len(self._batch)
         reg = ls.config.grazing_eps_reg
 
         def eps_of(k, zl, idx):
             element = self._element_spec(k)
             if isinstance(element, PatternedLayer):
-                e = to_complex(ls.eps_grid(element)[0])               # [*E, ny, nx]
+                e = to_complex(ls.eps_grid(element)[0])               # [*G, N_wl, 1, 1, ny, nx]
             else:
                 eps = getattr(element, "medium", element).eps
-                e = to_complex(_regularize_eps(eps, reg))[..., None, None].expand(*eps.shape, ny, nx)
-            e = e.reshape(*e.shape[:-2], *([1] * (lead - (e.ndim - 2))), 1, ny, nx)
-            return e.expand(*self._batch, len(zl), ny, nx)
+                e = to_complex(ls.align_wavelength(_regularize_eps(eps, reg)))[..., None, None]
+            return e[..., None, :, :].expand(*self._batch, len(zl), ny, nx)
 
         eps = self._by_element(z, eps_of, -3)                          # [*B', Nz, ny, nx]
-        k0 = self._k0(lead)[..., None, None, None]
+        k0 = self._k0[..., None, None, None]
         I = self.intensity(z, which, excitation, reconstruct)
         inc = self._incident_power(excitation)
         if excitation is None:

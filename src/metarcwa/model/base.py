@@ -36,10 +36,14 @@ class ModelSpec:
     Illumination
     ------------
     wavelength : Tensor | nn.Parameter
-        Free-space wavelength, shape ``[N_wl, 1, 1]``. Sole carrier of
+        Free-space wavelength, shape ``[N_wl]``. Sole carrier of
         physical scale — k0 = 2*pi/wavelength is reconstructed downstream.
     kx0, ky0 : Tensor | nn.Parameter
         k0-normalized in-plane wavevector, shape ``[N_wl, N_theta, N_phi]``.
+
+    The solver batch is ``[*G, N_wl, N_theta, N_phi]``: ``G`` is the
+    broadcast of the patterned layers' pattern batches (``pattern``
+    ``[*G, Ny, Nx]``), leading the source sweep.
     """
 
     # structure (source-independent)

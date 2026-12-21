@@ -158,8 +158,9 @@ def plot_eps(source: StackView | FieldObservables, plane: str = "xz", wavelength
         Plotted quantity; ``n``, ``k`` are the real and imaginary parts of
         ``sqrt(eps)``.
     batch : tuple of int, optional
-        Index into the batch axes (wavelength / pattern batch for a view,
-        ``[N_wl, N_theta, N_phi]`` for a field solution).
+        Index into the batch axes, right-aligned: ``[*G, N_wl]`` (pattern
+        batch, wavelength) for a view, ``[*G, N_wl, N_theta, N_phi]`` for a
+        field solution.
     colorbar : bool, default True
         Add a colorbar.
     **kwargs
@@ -177,14 +178,14 @@ def plot_eps(source: StackView | FieldObservables, plane: str = "xz", wavelength
             raise ValueError("plot_eps of a StackView needs a wavelength")
         lat = source.stack.lattice
         wvl = torch.as_tensor(wavelength, dtype=lat.dtype, device=lat.device).reshape(-1)
-        spec = source.stack.spec(wvl, source.nx, source.ny)
+        spec, sweep_ndim = source.stack.spec(wvl, source.nx, source.ny), 1
     elif wavelength is not None:
         raise ValueError("plot_eps of a FieldObservables takes its wavelengths; select with batch")
     else:
-        spec = source.modal.prepared.model_spec
+        spec, sweep_ndim = source.modal.prepared.model_spec, 3
     geom = geometry(source)
     pts = plane_points(*geom[:5], plane, x, y, z, n)
-    eps = sample_image(eps_planes(spec, geom[3], geom[2]), geom, pts, batch)
+    eps = sample_image(eps_planes(spec, geom[3], geom[2], sweep_ndim), geom, pts, batch)
     mesh = draw_plane(ax, plane, pts[4], pts[5], _PARTS[part](eps), **kwargs)
     decorate(ax, plane, geom, pts, pml, interfaces)
     if colorbar:
@@ -225,7 +226,8 @@ def plot_outline(source: StackView | FieldObservables, plane: str = "xz", x=None
         spec = dataclasses.replace(spec, layers=tuple(
             dataclasses.replace(l, pattern=(l.pattern > 0.5).to(l.pattern.dtype))
             if isinstance(l, PatternedLayer) else l for l in spec.layers))
-        eps = torch.view_as_real(sample_image(eps_planes(spec, geom[3], geom[2]), geom, pts, batch))
+        eps = torch.view_as_real(sample_image(eps_planes(spec, geom[3], geom[2], sweep_ndim=3),
+                                              geom, pts, batch))
         ok = ~eps.isnan().any(-1)
         ids = torch.full(ok.shape, float("nan"), dtype=geom[0].dtype, device=ok.device)
         ids[ok] = torch.unique(eps[ok], dim=0, return_inverse=True)[1].to(ids.dtype)

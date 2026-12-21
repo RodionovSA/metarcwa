@@ -197,7 +197,7 @@ def field_series(fo: FieldObservables, x, y, z, components="E", which: str = "to
     bg = fo.modal.background
     i0 = specular_index(ls.m_flat, ls.n_flat)
     kx, ky = ls.kx[..., i0], ls.ky[..., i0]                           # [*B]
-    k0 = (2 * torch.pi / ls.wvl).reshape(-1, *([1] * (kx.ndim - 1)))
+    k0 = 2 * torch.pi / ls.wvl                                        # [N_wl, 1, 1]
 
     def phase(kx, ky):                                                # [*B, 1, 1, P, 1]
         return torch.exp(1j * k0[..., None] * (kx[..., None] * x + ky[..., None] * y))[..., None, None, :, None]
@@ -207,9 +207,9 @@ def field_series(fo: FieldObservables, x, y, z, components="E", which: str = "to
     if continuous:
         cols, rows = zip(*in_plane)
         cols, rows = torch.tensor(cols, device=dev), list(rows)
-        planes = _regularize_eps(eps_planes(spec, ny, nx), ls.config.grazing_eps_reg)   # [L+2, *E, ny, nx]
-        eps = sample_planes(planes, fo.interfaces, spec.a1, spec.a2, x, y, z)   # [*E, Nz, P]
-        eps = eps.reshape(*eps.shape[:-2], *([1] * (kx.ndim - (eps.ndim - 2))), *eps.shape[-2:])
+        planes = _regularize_eps(eps_planes(spec, ny, nx, sweep_ndim=3),
+                                 ls.config.grazing_eps_reg)           # [L+2, *G, N_wl, 1, 1, ny, nx]
+        eps = sample_planes(planes, fo.interfaces, spec.a1, spec.a2, x, y, z)   # [*G, N_wl, 1, 1, Nz, P]
 
         def series_split(e):                                          # [*B, Nz, 2, Nh, n] -> E_T + D_N / eps
             e_t, d_n = fo._continuous_split(z, e)

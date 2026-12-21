@@ -31,6 +31,14 @@ Given the Cartesian-basis block ``S_xy`` (``S11`` for reflection, ``S21``
 for transmission), the s/p Jones operator is ``R_out⁻¹ · S_xy · R_in``,
 evaluated as ``R_out.solve(S_xy @ R_in)``.
 
+Batch axes
+----------
+Every result carries the batch ``[*G, N_wl, N_theta, N_phi]`` (``[...]`` in
+the shapes below): the sweep of :class:`~metarcwa.model.source.Source`,
+preceded by the geometry batch ``G``, the broadcast of the patterned layers'
+pattern batches (a pattern ``[*G, Ny, Nx]``; ``G`` is empty for single
+patterns).
+
 Basis note
 ----------
 ``S11``/``S21`` act directly on tangential-E Fourier coefficients (Sx, Sy)

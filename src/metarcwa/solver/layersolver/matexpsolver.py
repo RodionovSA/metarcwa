@@ -105,15 +105,13 @@ def transfer_matrix(A: Block2x2, Nh: int, k0: torch.Tensor, d: torch.Tensor) -> 
     Nh : int
         Harmonic count (leaf block size of ``A``).
     k0 : torch.Tensor
-        Free-space wavenumber ``2*pi/wvl``.
+        Free-space wavenumber ``2*pi/wvl``, broadcastable against the batch
+        dimensions of ``A`` (right-aligned).
     d : torch.Tensor
         Propagation distance (same units as ``1/k0``).
     """
     A_dense = A.to_dense(Nh)                                  # [..., 4Nh, 4Nh]
     kd = torch.as_tensor(k0) * torch.as_tensor(d)
-    batch_ndim = A_dense.ndim - 2
-    if kd.ndim < batch_ndim:
-        kd = kd.reshape(*kd.shape, *([1] * (batch_ndim - kd.ndim)))
     T_dense = torch.linalg.matrix_exp(A_dense * kd[..., None, None])
     return Block2x2.from_dense(T_dense, A)
 

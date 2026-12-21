@@ -57,7 +57,9 @@ class Layer(nn.Module):
         Receives the lattice and grid resolution (integers); returns a real
         mask in [0, 1] of shape ``[Ny, Nx]`` (rows = y, cols = x — the
         standard image convention, matching metashapes output) or
-        ``[N_geom, Ny, Nx]`` for batched geometry. Same ``nn.Module``
+        ``[*G, Ny, Nx]`` for batched geometry. The geometry axes ``G``
+        lead the solver batch ``[*G, N_wl, N_theta, N_phi]``; the ``G`` of
+        different layers broadcast against each other. Same ``nn.Module``
         requirement as ``eps_solid_fn`` — use ``from_metashapes(shape, …)``
         or ``CallableModule(fn, dep, …)`` to make geometry parameters visible
         to the model. Required iff ``eps_void_fn`` is given; omit for a

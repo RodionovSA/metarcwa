@@ -343,7 +343,8 @@ def transfer_slices(op, psi_L: torch.Tensor, psi_R: torch.Tensor, wvl: torch.Ten
     psi_L, psi_R : torch.Tensor
         Tangential fields on the left / right face, ``[*B, 4Nh, ncol]``.
     wvl : torch.Tensor
-        Free-space wavelengths, ``[N_wl]``.
+        Free-space wavelengths, broadcastable against the batch dims
+        (``LayerSolver.wvl``, ``[N_wl, 1, 1]``).
     src : SourceTerms, optional
         Scattered-field source of the layer.
 
@@ -363,8 +364,7 @@ def transfer_slices(op, psi_L: torch.Tensor, psi_R: torch.Tensor, wvl: torch.Ten
         slices = [AffineS(S)] * n
     else:
         base = _affine_slice(op, src, k0, h)
-        k0b = k0.reshape(-1, *([1] * (src.lam_bg.ndim - 1)))
-        phi = lambda m: torch.exp(src.lam_bg * k0b * h * m)[..., None, None]
+        phi = lambda m: torch.exp(src.lam_bg * k0 * h * m)[..., None, None]
         emit = lambda e, j: e[..., :2] * phi(j) + e[..., 2:] * phi(n - 1 - j)
         slices = [AffineS(base.S, emit(base.e_L, j), emit(base.e_R, j)) for j in range(n)]
     b_plus, b_minus = modal_coefficients(gb.W0, gb.V0, psi_L, psi_R)
@@ -435,9 +435,8 @@ def transfer_field(op, h: torch.Tensor, psi_slices: torch.Tensor, k0: torch.Tens
     E = torch.linalg.matrix_exp(A[..., None, :, :] * kd[..., None, None])   # [*B', U, ., .]
     psi_j = psi_slices[..., j, :, :].to(E.dtype)                   # [*B, Nz, 4Nh, ncol]
     if src is not None:
-        k0b = k0.reshape(k0.shape + (1,) * (mu.ndim - k0.ndim))
-        fwd = torch.exp(mu[..., None] * k0b[..., None] * (j * h))   # [*B, Nz]
-        bwd = torch.exp(mu[..., None] * k0b[..., None] * (op.thickness - j * h))
+        fwd = torch.exp(mu[..., None] * k0[..., None] * (j * h))    # [*B, Nz]
+        bwd = torch.exp(mu[..., None] * k0[..., None] * (op.thickness - j * h))
     pieces, order = [], []
     for u in range(len(uniq)):
         idx = (inv == u).nonzero(as_tuple=True)[0]

@@ -53,6 +53,7 @@ from dataclasses import replace
 from torch.utils.checkpoint import checkpoint
 from typing import Tuple
 
+from metarcwa._batch import align_pattern, align_wavelength
 from metarcwa._dtypes import to_complex
 from metarcwa.model.layer import HomogeneousLayer, PatternedLayer
 from metarcwa.model.medium import MediumSpec, IsotropicMediumSpec
@@ -79,7 +80,8 @@ class LayerSolver:
     config : Config
         Solver hyperparameters (grid, truncation, factorization, modesolver).
     wvl : torch.Tensor
-        Free-space wavelengths, shape ``[N_wvl]``.
+        Free-space wavelengths on the sweep's wavelength axis, shape
+        ``[N_wvl, 1, 1]`` (one axis per batch axis of ``kx``).
     kx : torch.Tensor
         In-plane x-wavevectors for all harmonics, shape ``[N_wvl, N_theta, N_phi, Nh]``.
     ky : torch.Tensor
@@ -116,11 +118,14 @@ class LayerSolver:
         config : Config
             Solver hyperparameters.
         wvl : torch.Tensor
-            Free-space wavelengths, shape ``[N_wvl]``.
+            Free-space wavelengths, shape ``[N_wvl]``; stored aligned with
+            the batch axes of ``kx``.
         kx : torch.Tensor
-            In-plane x-wavevectors, shape ``[N_wvl, Nh]``.
+            In-plane x-wavevectors, shape ``[*S, Nh]`` with the sweep batch
+            ``S``, wavelength first (``[N_wvl, N_theta, N_phi]`` from the
+            solver).
         ky : torch.Tensor
-            In-plane y-wavevectors, shape ``[N_wvl, Nh]``.
+            In-plane y-wavevectors, shape ``[*S, Nh]``.
         m_flat : torch.Tensor
             Integer harmonic indices along a1, shape ``[Nh]``.
         n_flat : torch.Tensor
@@ -134,8 +139,8 @@ class LayerSolver:
             (default) uses DIAG ``kx``, ``ky``.
         """
         self.config  = config
-        self.wvl     = wvl
         self.kx      = kx
+        self.wvl     = self.align_wavelength(wvl)
         self.ky      = ky
         self.m_flat  = m_flat
         self.n_flat  = n_flat
@@ -363,9 +368,15 @@ class LayerSolver:
             eps_grid, pattern = self.eps_grid(layer)
 
             if self.tvf is not None:
+                if layer.pattern.ndim > 2:
+                    raise NotImplementedError(
+                        "TVF factorization of a batched pattern "
+                        f"{tuple(layer.pattern.shape)} ([*G, Ny, Nx]) is not supported; "
+                        "use factorization=None or one pattern [Ny, Nx] per solve."
+                    )
                 # TVF is geometry-only (detached, sign/scale-invariant in the A-blocks):
                 # compute once from the pattern mask, [1, Ny, Nx], not per wavelength.
-                tvf_fields = self.tvf.compute(pattern[None])
+                tvf_fields = self.tvf.compute(pattern.reshape(1, *pattern.shape[-2:]))
             else:
                 tvf_fields = None
 
@@ -379,7 +390,7 @@ class LayerSolver:
             # not rebuild the eps grid or [[eps]].
             source = None
             if self.stretched and self.config.pml_formulation == "scattered":
-                eps_void_reg = _regularize_eps(eps_void[..., None, None],
+                eps_void_reg = _regularize_eps(self.align_wavelength(eps_void)[..., None, None],
                                                self.config.grazing_eps_reg)
                 source = SourceData(d_eps=to_complex(eps_grid) - eps_void_reg,
                                     eps_conv=eps_conv, qfact=qfact)
@@ -438,7 +449,7 @@ class LayerSolver:
                         eps_gap = (eps_grid_c.real.amax(dim=(-2, -1))
                                    + 1j * eps_grid_c.imag.amax(dim=(-2, -1)))
                     eps_gap = _regularize_eps(eps_gap, self.config.grazing_eps_reg)
-                    _, Vg = homogeneous_modes(eps_gap, self.kx, self.ky)
+                    _, Vg = homogeneous_modes(eps_gap[..., None], self.kx, self.ky)
                     gap_background = Background(Vg.eye_like(), Vg, self.wvl)
 
                 return TransferOperator(
@@ -464,9 +475,12 @@ class LayerSolver:
         -------
         eps_grid : torch.Tensor
             ``eps_solid * pattern + eps_void * (1 - pattern)`` with
-            ``Config.grazing_eps_reg`` applied, ``[*B, Ny, Nx]``.
+            ``Config.grazing_eps_reg`` applied, ``[*G, N_wvl, 1, 1, Ny, Nx]``
+            for a pattern ``[*G, Ny, Nx]`` (one singleton per batch axis of
+            ``kx`` after the wavelength).
         pattern : torch.Tensor
-            The pattern cast to ``config.dtype`` and the solver device.
+            The pattern cast to ``config.dtype`` and the solver device,
+            ``[*G, 1, 1, 1, Ny, Nx]``.
         """
         medium_solid, medium_void = layer.medium_solid, layer.medium_void
         if not (isinstance(medium_solid, IsotropicMediumSpec)
@@ -477,10 +491,17 @@ class LayerSolver:
             )
         # shape_fn output is built fresh at spec() time, so Model.to() can't
         # cast it — align with the solver's dtype/device here (no-op if equal).
-        pattern = layer.pattern.to(dtype=self.config.dtype, device=self.kx.device)
-        eps_grid = (medium_solid.eps[..., None, None] * pattern
-                    + (1 - pattern) * medium_void.eps[..., None, None])
+        pattern = align_pattern(layer.pattern.to(dtype=self.config.dtype, device=self.kx.device),
+                                self.kx.ndim - 1)
+        eps_solid, eps_void = (self.align_wavelength(m.eps)[..., None, None]
+                               for m in (medium_solid, medium_void))
+        eps_grid = eps_solid * pattern + (1 - pattern) * eps_void
         return _regularize_eps(eps_grid, self.config.grazing_eps_reg), pattern
+
+    def align_wavelength(self, t: torch.Tensor) -> torch.Tensor:
+        """Per-wavelength ``[N_wvl]`` tensor on the wavelength axis of the
+        sweep batch of ``kx`` (``[N_wvl, 1, 1]`` from the solver)."""
+        return align_wavelength(t, self.kx.ndim - 1)
 
     def _medium(self, medium: MediumSpec) -> LayerOperator:
         """Solve the modes of a semi-infinite medium.

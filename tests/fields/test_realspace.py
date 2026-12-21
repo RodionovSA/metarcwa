@@ -25,7 +25,7 @@ def _k_dot(fo, z, comps):
     """-j k0 (kx F_x + ky F_y) per harmonic (DIAG K, no PML)."""
     ls = fo.modal.prepared.layersolver
     f = fo.fourier(z, comps)                                         # [*B, Nz, 2, Nh, 2]
-    k0 = fo._k0(ls.kx.ndim - 1)[..., None, None, None]
+    k0 = fo._k0[..., None, None, None]
     kx, ky = ls.kx[..., None, :, None], ls.ky[..., None, :, None]
     return -1j * k0 * (kx * f[..., 0, :, :] + ky * f[..., 1, :, :])
 
@@ -57,7 +57,7 @@ def test_normal_D_and_B_continuous():
         if k == 2:                                                   # ridge
             conv = convolution_matrix(ls.eps_grid(spec.layers[1])[0].to(ez.dtype),
                                       ls.m_flat, ls.n_flat)
-            return conv[:, None, None, None] @ ez
+            return conv[..., None, :, :] @ ez
         return fo._eps_solve(k)(torch.ones_like(ez)).reciprocal() * ez
 
     for k in (1, 2):                                                 # faces k | k+1
@@ -88,7 +88,7 @@ def test_bloch_phase_and_excitation():
     ls, cfg, spec = solver.layersolver, solver.config, solver.model_spec
     x = torch.arange(cfg.nx, dtype=DT) / cfg.nx * spec.a1[0]
     y = 1 / cfg.ny * spec.a2[1]
-    k0 = fo._k0(ls.kx.ndim - 1)
+    k0 = fo._k0
     i0 = int(((ls.m_flat == 0) & (ls.n_flat == 0)).nonzero()[0])
     ph = torch.exp(1j * k0[..., None] * (ls.kx[..., i0, None] * x + ls.ky[..., i0, None] * y))
     assert_close(with_b, no_b * ph[..., None, None, :, None])

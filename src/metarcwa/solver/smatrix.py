@@ -117,7 +117,8 @@ def S_prop(lam: torch.Tensor, wvl: torch.Tensor, d: torch.Tensor) -> Block2x2:
         the last Nh to the second block (e.g. TM).
     wvl : torch.Tensor
         Free-space wavelength (same units as ``d``). Scalar or broadcastable
-        against the batch dimensions of ``lam``.
+        against the batch dimensions of ``lam`` (``lam.shape[:-1]``,
+        right-aligned).
     d : torch.Tensor
         Layer thickness (same units as ``wvl``). Scalar or broadcastable.
 
@@ -127,11 +128,8 @@ def S_prop(lam: torch.Tensor, wvl: torch.Tensor, d: torch.Tensor) -> Block2x2:
         Propagation S-matrix; each top-level entry is a Block2x2 of
         ``Block(DIAG, ...)`` sub-entries of shape ``[..., Nh]``.
     """
-    wvl = torch.as_tensor(wvl)
-    if wvl.ndim < lam.ndim:
-        wvl = wvl.reshape(*wvl.shape, *([1] * (lam.ndim - wvl.ndim)))
-    k0 = 2 * torch.pi / wvl
-    xd = torch.exp(lam * k0 * d)          # [..., 2Nh]
+    k0 = 2 * torch.pi / torch.as_tensor(wvl)
+    xd = torch.exp(lam * k0[..., None] * d)          # [..., 2Nh]
     Nh = xd.shape[-1] // 2
     kw = dict(device=xd.device, dtype=xd.dtype)
     Xd = Block2x2(
@@ -187,7 +185,8 @@ def S_layer(W0: Block2x2, V0: Block2x2, W: Block2x2, V: Block2x2,
     d : torch.Tensor
         Layer thickness (same units as ``wvl``).
     wvl : torch.Tensor
-        Free-space wavelength (same units as ``d``).
+        Free-space wavelength (same units as ``d``), broadcastable against
+        ``lam.shape[:-1]``.
 
     Returns
     -------

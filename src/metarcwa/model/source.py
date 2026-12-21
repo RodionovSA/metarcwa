@@ -18,7 +18,8 @@ class SourceSpec:
 
     All batch axes follow the outer-product sweep convention set by
     ``Source.spec()``: ``[N_wl, N_theta, N_phi]``, with singleton axes for
-    scalar parameters.
+    scalar parameters. A geometry batch ``G`` of the patterned layers
+    precedes it in the solver: ``[*G, N_wl, N_theta, N_phi]``.
 
     Attributes
     ----------

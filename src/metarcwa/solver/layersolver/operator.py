@@ -64,7 +64,8 @@ class Background:
     V0 : Block2x2
         H-mode matrix.
     wvl : torch.Tensor
-        Free-space wavelengths, shape ``[N_wvl]``.
+        Free-space wavelengths, broadcastable against the batch dimensions
+        of the modes (``[N_wvl, 1, 1]`` from the solver).
     """
     W0: Block2x2
     V0: Block2x2
@@ -202,10 +203,7 @@ class ModalOperator:
         is built to avoid.
         """
         Nh = self.lam.shape[-1] // 2
-        wvl = torch.as_tensor(background.wvl)
-        if wvl.ndim < self.lam.ndim:
-            wvl = wvl.reshape(*wvl.shape, *([1] * (self.lam.ndim - wvl.ndim)))
-        k0 = 2 * torch.pi / wvl
+        k0 = 2 * torch.pi / torch.as_tensor(background.wvl)[..., None]
         xp = torch.exp(self.lam * k0 * z)
         xm = torch.exp(-self.lam * k0 * z)
         kw = dict(device=xp.device, dtype=xp.dtype)
