@@ -233,4 +233,6 @@ The last axis is the excitation: unit s- and p-polarized incident waves (the bas
 | `poynting_z(z)` | Eq. (15) | `[*B, Nz, 2]` |
 | `intensity(z)`, `absorption_map(z)` | $|\mathbf E|^2$, Eq. (16) | `[*B, Nz, ny, nx, 2]` |
 
+`*B = [*G, N_wl, N_θ, N_φ]`: the source sweep, preceded by the geometry batch $G$ of the patterns (a `shape_fn` returning `[*G, ny, nx]`; the $G$ of different layers broadcast against each other, empty for single patterns). The incident amplitudes carry only the sweep; every other amplitude carries the full batch.
+
 Common arguments: `components` (`Ex` … `Hz`, or `"E"`, `"H"`, `"tangential"`, `"all"`; $\mathbf H$ is the normalized $U$), `which` (`"total"`, `"scattered"`, `"background"`), `excitation=(a_s, a_p)` (contracts the last axis), `bloch` (Bloch factor of the specular harmonic), `reconstruct` (`"fourier"` or `"continuous"`, Eq. (12)). Nothing is detached: gradients flow to thickness, pattern and permittivity parameters.

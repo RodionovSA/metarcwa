@@ -102,7 +102,7 @@ All plots are functions that take `ax=None` (current axes) and return `ax`; over
 | `plot_line(fo, x, y, z, component, part, ...)` | the same quantities along a line: one of `x`, `y`, `z` an array, the others scalars | `FieldObservables` |
 | `plot_outline(source, plane, ...)` | contours of material boundaries | `StackView` or `FieldObservables` (thresholded $\varepsilon$) |
 
-Common arguments: `plane` (`"xy"` at `z`, `"xz"` at `y`, `"yz"` at `x`), the in-plane axes as 1-D coordinate arrays (default: the cell's bounding box and the stack with a quarter of its thickness on each side, `n` points per axis), `batch` (index into the batch axes, right-aligned; size-1 axes take 0), `pml` (shading), `interfaces` (dashed lines at $z_k$). `plot_field` also takes `which`, `reconstruct` and `excitation` (`"s"`, `"p"` or $(a_s, a_p)$). In `xz` / `yz` planes $z$ increases downwards, the incidence side on top.
+Common arguments: `plane` (`"xy"` at `z`, `"xz"` at `y`, `"yz"` at `x`), the in-plane axes as 1-D coordinate arrays (default: the cell's bounding box and the stack with a quarter of its thickness on each side, `n` points per axis), `batch` (index into the batch axes, right-aligned; size-1 axes take 0: `[*G, N_wl]` for a `StackView`, `[*G, N_wl, N_θ, N_φ]` for a field solution, with $G$ the geometry batch of the patterns), `pml` (shading), `interfaces` (dashed lines at $z_k$). `plot_field` also takes `which`, `reconstruct` and `excitation` (`"s"`, `"p"` or $(a_s, a_p)$). In `xz` / `yz` planes $z$ increases downwards, the incidence side on top.
 
 ```python
 from metarcwa import StackView

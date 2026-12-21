@@ -305,11 +305,6 @@ coefficient (O(1) for an O(1) spatial field). The raw `torch.fft.fft2` output
 divides internally by `D0·D1` before squaring to recover the physical
 coefficients. 
 
-> **Why this matters**: without the `/D0·D1` normalization, the Fourier penalty
-> is `(D0·D1)²` ≈ 2.7×10¹⁰ times too large for a 128×128 grid, completely
-> overwhelming the alignment term and causing the Newton solver to collapse all
-> spatial structure to a DC-only (constant) field.
-
 The unit-cell area `|det[a₁|a₂]|` makes the weight dimensionally consistent
 across different lattice sizes. Note the **sum** (not mean) over harmonics —
 both `L_fourier` and `L_smooth` are integrals over the cell, so they remain on
@@ -430,6 +425,44 @@ exact solution. Running `steps=2` produces negligibly different output.
 The `TorchLBFGS` optimizer (wrapping `torch.optim.LBFGS`) is also available via
 `optimizer="lbfgs"`. The Newton solve is preferred because it is both exact and
 faster for this loss structure.
+
+---
+
+## Batched Geometry
+
+A patterned layer may carry a batch of patterns `[*G, Ny, Nx]`, solved together
+with the source sweep in the batch `[*G, N_wl, N_θ, N_φ]`. The TVF depends only
+on the pattern, so it is computed **once per distinct pattern**, never per
+wavelength or angle:
+
+1. The geometry axes are flattened to `B = prod(G)` patterns, and identical
+   patterns are merged (exact equality of the detached pattern). This catches
+   expanded or repeated geometries and parameters clamped to the same value.
+   A single pattern stays one TVF solve.
+2. The `U ≤ B` unique patterns are solved in chunks of
+   `Factorization.batch_chunk_size` (default `1`; `None` = all at once).
+   Batching is exact: the loss is decoupled across the batch (see
+   [Optimizer](#optimizer)) and every normalization acts per pattern, so a
+   pattern gets the same field alone or in a batch.
+3. `(Tx, Ty)` are gathered back to every pattern and laid out like the
+   permittivity grid, `[*G, 1, 1, 1, Ny, Nx]`, so they broadcast over
+   wavelength and angle in `compute_A` / `compute_Qfact`.
+
+Newton memory grows linearly with the number of patterns solved together (the
+Hessian blocks `[U, flat, flat]` and the `vmap` intermediates
+`U · newton_chunk_size` full-grid fields), and solving them together is not
+faster on CPU. Hence the default `batch_chunk_size=1`: one pattern at a time,
+the peak memory of a single geometry.
+
+| Patterns per solve | M = N = 7, 96² | M = N = 12, 128² |
+|--------------------|----------------|------------------|
+| 1                  | 2.6 s, +0.8 GB | 12.9 s, +1.1 GB  |
+| 4                  | 18.4 s, +1.6 GB | 90.6 s, +2.7 GB |
+| 16                 | 69.9 s, +5.3 GB | —               |
+
+*Setup: one `TVF.compute` call on disks of different radii, `"Jones"`, Newton
+with `newton_chunk_size=64`, float64, CPU; time and peak-RSS increase of the
+call.*
 
 ---
 

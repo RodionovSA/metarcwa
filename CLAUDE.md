@@ -97,7 +97,7 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 | File/pkg | Responsibility |
 |----------|----------------|
 | `base.py` | Functional core `build_layersolver` / `prepare` / `reprepare` / `run` + `PreparedStack`, `ModalSolution` (`S11`, `S21`), `FieldSolution` (gap amplitudes), `StackSweep`; `Solver` is a thin class wrapper (`.run()`, `.reprepare(layer_indices)`) |
-| `config.py` | `Config` + `Factorization` dataclasses; grid/truncation/dtype/device/solver switches |
+| `config.py` | `Config` + `Factorization` dataclasses; grid/truncation/dtype/device/solver switches; `Factorization.batch_chunk_size` (unique patterns per TVF solve, default `1`, `None` = all) |
 | `harmonics.py` | Harmonic index map `(m,n)`, truncation, in-plane wavevectors `kx`/`ky` |
 | `smatrix.py` | `S_boundary`, `S_prop`, `S_layer`: per-interface/layer S-matrix builders; `AffineS(S, e_L, e_R)` + extended `.star()` for layers with sources (PML scattered field) |
 | `pml.py` | `stretched_k`: dense stretched `K̃x = [[1/s_x]] Kx`, `K̃y` (Laurent or inverse) |
@@ -137,6 +137,8 @@ Functions take `ax=None`, return `ax`; `plane="xy"` at `z`, `"xz"` at `y`, `"yz"
 
 `src/metarcwa/_dtypes.py` — `to_complex` / `to_real` / `_REAL_TO_COMPLEX`, shared by `model` and
 `solver` (lives at package root so `solver` never imports `model` utils).
+`src/metarcwa/_batch.py` — `align_wavelength` (`[N_wl]` → `[N_wl, 1, 1]`) / `align_pattern`
+(`[*G, Ny, Nx]` → `[*G, 1, 1, 1, Ny, Nx]`): the one batch-alignment rule, shared the same way.
 
 ---
 
@@ -150,7 +152,10 @@ Functions take `ax=None`, return `ax`; `plane="xy"` at `z`, `"xz"` at `y`, `"yz"
   `to_yaml`/`from_yaml` round-trip (`Config`, `Factorization`).
 - **Module header**: file-path comment at top of each module (`# metarcwa/solver/config.py`).
 - **Naming**: `snake_case` functions/variables, `PascalCase` classes.
-- **Tensors**: all ops batched over wavelength/angle; everything is differentiable by design.
+- **Tensors**: all ops batched; everything is differentiable by design. Batch convention
+  `[*G, N_wl, N_theta, N_phi]`: geometry axes `G` lead (a `shape_fn` may return `[*G, Ny, Nx]`;
+  `G` of different layers broadcast numpy-style, right-aligned), then the `Source` sweep.
+  Observables and fields gain the leading `*G` axes.
 
 ---
 
@@ -181,6 +186,9 @@ Functions take `ax=None`, return `ax`; `plane="xy"` at `z`, `"xz"` at `y`, `"yz"
   `"total"` only without tilt along a PML axis (validation).
 - **TVF / FFF**: Tangent Vector Field gives the anisotropic Fourier-space factorization of
   `D`–`E` at discontinuities (Li 1996 rules). Treated as fixed geometry; detached from autograd.
+  Computed once per **unique** pattern of a batch `[*G, Ny, Nx]` (`torch.unique` dedup in
+  `LayerSolver._patterned`, chunked by `Factorization.batch_chunk_size`), never per wavelength/angle;
+  `tvf_fields` are `[*G, 1, 1, 1, Ny, Nx]`, aligned with `eps_grid` (`docs/tvf.md` "Batched Geometry").
 - **`Block`/`Block2x2`**: lazy structured matrices (SCALAR → DIAG → DENSE promotion only).
   Avoids allocating dense `N_h × N_h` arrays until forced. Prefer `.solve(rhs)` over `.inv()@rhs`.
 
@@ -242,6 +250,13 @@ Functions take `ax=None`, return `ax`; `plane="xy"` at `z`, `"xz"` at `y`, `"yz"
   `modesolver="matexp"` avoids it entirely (no `eig` call), at the cost of the slicing overhead
   above and ~4x the dense memory per patterned layer (`4Nh×4Nh` system matrix vs `2Nh×2Nh` for `Ω²`).
 - Historically bug-prone areas: sign conventions, TVF scaling, homogeneous layer shapes.
+- **Batch alignment is right-aligned**: never pad a per-wavelength tensor with trailing ones up to
+  some `ndim` (`x.reshape(*x.shape, *[1]*(ndim - x.ndim))`) — that puts `N_wl` on axis 0, which is a
+  geometry axis once `G` exists. Use `_batch.align_wavelength` / `LayerSolver.align_wavelength`.
+  `LayerSolver.wvl` / `Background.wvl` are stored as `[N_wl, 1, 1]`; `S_prop`, `transfer_matrix`,
+  `ModalOperator.transfer` take `wvl`/`k0` broadcastable against the batch dims. `LayerSolver.eps_grid`
+  returns `[*G, N_wl, 1, 1, Ny, Nx]`. `FieldObservables._batch` comes from the reflected/transmitted
+  amplitudes (the excitation has no `G`).
 
 **PML-specific:**
 - Under the scattered formulation the structure (`ε − ε_void`) must stay out of the PML (`prepare()` warns).
@@ -276,7 +291,7 @@ Functions take `ax=None`, return `ax`; `plane="xy"` at `z`, `"xz"` at `y`, `"yz"
 |------|----------|
 | `rcwa_core.md` | **START HERE** — Maxwell → coupled first-order system; `P`/`Q` operators; where TVF correction enters |
 | `factorization.md` | Li (1996) Laurent vs inverse rule; FFF tensor `[[A_ij]]`; constraint `[[A_xx]]+[[A_yy]]=I` |
-| `tvf.md` | TVF construction (Jones/Pol/Normal/Jones_direct); Newton optimizer; all loss terms; "Numerical Choices" table |
+| `tvf.md` | TVF construction (Jones/Pol/Normal/Jones_direct); Newton optimizer; all loss terms; batched geometry (dedup, chunking, memory); "Numerical Choices" table |
 | `eigenproblem.md` | Patterned-layer eig path; custom stable-gradient `Eig` autograd class; branch selection |
 | `homogeneous.md` | Closed-form modes; `λ²=kx²+ky²−ε`; Lorentzian sqrt regularization; grazing incidence |
 | `smatrix.md` | S- vs T-matrix (stability rationale); boundary/layer/Redheffer-star derivations; impl notes |
