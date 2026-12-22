@@ -277,8 +277,8 @@ wheels = [
 
 [[package]]
 name = "dispertorch"
-version = "0.1.1"
-source = { git = "https://github.com/RodionovSA/dispertorch.git#aa51ff9c279c576d2e065d4bdb16e123ed714f55" }
+version = "0.2.1"
+source = { git = "https://github.com/RodionovSA/dispertorch.git#c56513e4f5c708814253adb5791cdd16d3a234a7" }
 dependencies = [
     { name = "torch" },
 ]
@@ -689,7 +689,7 @@ wheels = [
 
 [[package]]
 name = "metarcwa"
-version = "0.8.5"
+version = "0.8.6"
 source = { editable = "." }
 dependencies = [
     { name = "pyyaml" },
@@ -737,8 +737,8 @@ dev = [
 
 [[package]]
 name = "metashapes"
-version = "0.5.0"
-source = { git = "https://github.com/RodionovSA/metashapes.git#1eef37ce40c21e11a96a3e0c161aedb38a196e0b" }
+version = "0.6.0"
+source = { git = "https://github.com/RodionovSA/metashapes.git#f32b22851d864b9cc8b1fb69c35b41574b56cc33" }
 dependencies = [
     { name = "numpy" },
     { name = "pyyaml" },
@@ -1307,8 +1307,12 @@ wheels = [
 
 [[package]]
 name = "ridb"
-version = "0.1.0"
-source = { git = "https://github.com/RodionovSA/RIDB.git#0a711db943859b009e531fd4a493b8989b5d62af" }
+version = "0.2.2"
+source = { git = "https://github.com/RodionovSA/RIDB.git#d58f3d0f4069117dda53d8fc6166735794b2646f" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pyyaml" },
+]
 
 [[package]]
 name = "setuptools"
