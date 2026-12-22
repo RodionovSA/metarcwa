@@ -62,7 +62,7 @@ $$
 \end{align}
 $$
 
-$\mathbf E_T$ and $\mathbf D_N$ by Eq. (4) from the harmonics of `continuous_fourier`, $\varepsilon_{ji}$ at the pixel of Eq. (3), regularized by `Config.grazing_eps_reg` as in the solver. Both series are continuous, so Eq. (5) is exact everywhere up to the pixel shape of $\varepsilon$; at the pixels it equals `field_xy(reconstruct="continuous")`.
+$\mathbf E_T$ and $\mathbf D_N$ by Eq. (4) from the harmonics of `continuous_fourier`, $1/\varepsilon_{ji}$ the pixel average $\langle\varepsilon^{-1}\rangle$ at the pixel of Eq. (3), regularized by `Config.grazing_eps_reg` as in the solver. Both series are continuous, so Eq. (5) is exact everywhere up to the pixel shape of $\varepsilon$; at the pixels it equals `field_xy(reconstruct="continuous")`.
 
 ---
 

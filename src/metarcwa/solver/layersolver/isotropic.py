@@ -240,6 +240,7 @@ def compute_isotropic(epsilon_grid: torch.Tensor,
                       kx: torch.Tensor | Block, ky: torch.Tensor | Block,
                       tvf_fields: tuple[torch.Tensor, torch.Tensor] | None = None,
                       return_parts: bool = False,
+                      epsilon_inv_grid: torch.Tensor | None = None,
                       ) -> Tuple[Block2x2, Block2x2] | Tuple[Block2x2, Block2x2, Block, Block2x2 | None]:
     """
     Build the P and Q operators for an isotropic patterned layer.
@@ -274,6 +275,10 @@ def compute_isotropic(epsilon_grid: torch.Tensor,
         correction ``Qfact = Q - Q0`` (``None`` without TVF), i.e.
         ``(P, Q, epsilon_conv, Qfact)``. The PML scattered-field source is
         built from them (``metarcwa.solver.scattered``).
+    epsilon_inv_grid : torch.Tensor or None, optional
+        Pixel averages of ``1/eps`` for ``[[1/eps]]``, shape of
+        ``epsilon_grid``; used with ``tvf_fields`` only. ``None`` (default)
+        takes ``1 / epsilon_grid``, exact when no pixel mixes two materials.
 
     Returns
     -------
@@ -299,8 +304,11 @@ def compute_isotropic(epsilon_grid: torch.Tensor,
         Q = compute_Q0(Kx, Ky, epsilon_conv)
     else:
         Tx, Ty = tvf_fields
+        if epsilon_inv_grid is None:
+            epsilon_inv_grid = 1.0 / epsilon_grid
+        epsilon_inv_grid = epsilon_inv_grid.to(epsilon_grid.dtype).reshape(epsilon_grid.shape)
         epsilon_inv_conv = Block(Block.DENSE,
-                                 convolution_matrix(1.0 / epsilon_grid, m_flat, n_flat))
+                                 convolution_matrix(epsilon_inv_grid, m_flat, n_flat))
         Axx, Axy, Ayx, Ayy = compute_A(Tx, Ty, m_flat, n_flat)
         if return_parts:
             Qfact = compute_Qfact(epsilon_conv, epsilon_inv_conv, Axx, Axy, Ayx, Ayy)

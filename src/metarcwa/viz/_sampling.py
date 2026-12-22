@@ -20,10 +20,8 @@ of each layer, as in :meth:`FieldObservables.field_xy`.
 
 import torch
 
-from metarcwa.model.view import eps_planes
 from metarcwa.observables.fields import FieldObservables, _components
 from metarcwa.solver.fields import specular_index
-from metarcwa.solver.layersolver._modes import _regularize_eps
 
 #: Points per block of the Fourier-series sum (bounds the ``[P, Nh]`` phase matrix).
 _CHUNK = 4096
@@ -207,13 +205,15 @@ def field_series(fo: FieldObservables, x, y, z, components="E", which: str = "to
     if continuous:
         cols, rows = zip(*in_plane)
         cols, rows = torch.tensor(cols, device=dev), list(rows)
-        planes = _regularize_eps(eps_planes(spec, ny, nx, sweep_ndim=3),
-                                 ls.config.grazing_eps_reg)           # [L+2, *G, N_wl, 1, 1, ny, nx]
-        eps = sample_planes(planes, fo.interfaces, spec.a1, spec.a2, x, y, z)   # [*G, N_wl, 1, 1, Nz, P]
+        # 1/eps per element; D_N = 0 without a factorization, any value will do there.
+        facts = [fo._factorization(k) for k in range(len(fo.modal.prepared.ops))]
+        planes = torch.broadcast_tensors(*(kx.new_zeros(ny, nx) if f is None else f[2] for f in facts))
+        eps_inv = sample_planes(torch.stack(planes),
+                                fo.interfaces, spec.a1, spec.a2, x, y, z)       # [*G, N_wl, 1, 1, Nz, P]
 
         def series_split(e):                                          # [*B, Nz, 2, Nh, n] -> E_T + D_N / eps
             e_t, d_n = fo._continuous_split(z, e)
-            return series(e_t[..., rows, :, :]) + series(d_n[..., rows, :, :]) / eps[..., :, None, :, None]
+            return series(e_t[..., rows, :, :]) + series(d_n[..., rows, :, :]) * eps_inv[..., :, None, :, None]
 
     # Scattered harmonics (all of the field without a background) with the
     # Bloch factor; the background added as an exact plane wave.

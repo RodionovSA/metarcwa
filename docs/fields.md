@@ -126,6 +126,8 @@ $$
 \end{align}
 $$
 
+In pixels crossed by an edge $1/\varepsilon$ is the pixel average $\langle\varepsilon^{-1}\rangle$ of [Factorization rules](factorization.md), the one $[[\varepsilon^{-1}]]$ is built from.
+
 Only $E_x$, $E_y$ of factorized layers change; $E_z$, $\mathbf H$ and all other elements are plain Fourier sums.
 
 The harmonics of $\mathbf E_T$ and $\mathbf D_N$ are available themselves, so Eq. (12) can be evaluated at any point $\mathbf r$: the two series exactly, and $\varepsilon(\mathbf r)$ from the pattern pixel that contains $\mathbf r$. Outside factorized layers $\mathbf E_T = \mathbf E_\parallel$ and $\mathbf D_N = 0$.

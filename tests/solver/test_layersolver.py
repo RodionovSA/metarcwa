@@ -8,7 +8,9 @@ from torch.testing import assert_close
 
 import dataclasses
 
-from metarcwa.solver.config import Config
+from metarcwa import IsotropicMedium, Lattice, Layer, Model, Observables, Solver, Source, Stack
+from metarcwa.model.nn_helpers import CallableModule
+from metarcwa.solver.config import Config, Factorization
 from metarcwa.solver.layersolver.base import LayerSolver, LayerOperator
 from metarcwa.solver.layersolver.homogeneous import homogeneous_modes
 from metarcwa.solver.layersolver.isotropic import compute_isotropic
@@ -610,3 +612,45 @@ def test_patterned_float32_pattern_under_float64_tvf(device):
     r32, r64 = _get_leaf(S32.a).data, _get_leaf(S64.a).data
     assert r32.dtype == torch.complex128
     assert_close(r32, r64)
+
+
+class TestAveragedPattern:
+    """Gray pixels: eps and 1/eps are averaged separately."""
+
+    DT = torch.float64
+
+    def _solution(self, nx, pattern, factorization=Factorization()):
+        eps = lambda v: IsotropicMedium(CallableModule(
+            lambda w: torch.full_like(w, v, dtype=torch.complex128)))
+        layer = Layer(medium_solid=eps(6.0), medium_void=eps(1.0), thickness=0.4,
+                      shape_fn=CallableModule(lambda lattice, nx, ny: pattern(nx).expand(ny, nx)))
+        stack = Stack(eps(1.0), [layer], eps(2.1), Lattice.rectangular(1.0, 0.5))
+        model = Model(stack, Source(wavelength=torch.tensor(1.3, dtype=self.DT)))
+        return Solver(model, Config(dtype=self.DT, nx=nx, ny=4, m=6, n=0, truncation="rectangular",
+                                    factorization=factorization)).run()
+
+    def _coverage(self, nx, w=0.4371):
+        """Covered fraction of each pixel (centered on i / nx) by the ridge |x - 1/2| < w / 2."""
+        x = torch.arange(nx, dtype=self.DT) / nx
+        lo, hi = (x - 0.5 / nx).clamp_min(0.5 - w / 2), (x + 0.5 / nx).clamp_max(0.5 + w / 2)
+        return (hi - lo).clamp_min(0) * nx
+
+    def test_grids_are_pixel_averages(self):
+        prepared = self._solution(32, self._coverage).prepared
+        eps, eps_inv, p = prepared.layersolver.eps_grid(prepared.model_spec.layers[0])
+        assert ((p > 0.01) & (p < 0.99)).any()
+        reg = dict(atol=1e-7, rtol=0)
+        torch.testing.assert_close(eps, (6 * p + (1 - p)).to(eps.dtype), **reg)
+        torch.testing.assert_close(eps_inv, (p / 6 + (1 - p)).to(eps.dtype), **reg)
+
+    def test_averaging_reduces_grid_error_with_tvf(self):
+        """RMS over ridge widths, against a hard mask on a fine grid."""
+        def t(nx, w, averaged):
+            pattern = lambda nx: self._coverage(nx, w) if averaged else (self._coverage(nx, w) > 0.5).to(self.DT)
+            return Observables(self._solution(nx, pattern)).jones("transmission")[..., 1, 1]
+
+        widths = (0.4371, 0.4513, 0.4655, 0.4797)
+        ref = [t(8192, w, False) for w in widths]
+        rms = lambda averaged: torch.stack(
+            [(t(48, w, averaged) - r).abs() for w, r in zip(widths, ref)]).square().mean().sqrt().item()
+        assert rms(True) < 0.2 * rms(False)

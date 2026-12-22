@@ -60,7 +60,7 @@ def test_normal_d_continuous_across_edge():
     the Fourier sum of Ex jumps by a ringing overshoot there."""
     fo = _lossy_ridge()
     z = torch.tensor([0.15], dtype=DT)
-    eps = fo._factorization(1)[2][..., 0, :]                         # [*B', nx]
+    eps = 1 / fo._factorization(1)[2][..., 0, :]                         # [*B', nx]
     edge = int((eps.real.flatten(0, -2)[0] > 2).nonzero()[0, 0])                     # first ridge pixel
     jump = {}
     for r in ("fourier", "continuous"):
@@ -121,9 +121,9 @@ def test_tilt_along_pml_axis_background_exact():
 # -- continuous_fourier ---------------------------------------------------------
 
 def _synth_continuous(fo, k, e_t, d_n):
-    """``E_T + D_N / eps`` on the grid (no Bloch factor), ``[*B, Nz, 2, ny, nx, n]``."""
-    eps = fo._factorization(k)[2]                                     # [*B', ny, nx]
-    return fo._synth(e_t, None, False) + fo._synth(d_n, None, False) / eps[..., None, None, :, :, None]
+    """``E_T + D_N * (1/eps)`` on the grid (no Bloch factor), ``[*B, Nz, 2, ny, nx, n]``."""
+    eps_inv = fo._factorization(k)[2]                                 # [*B', ny, nx]
+    return fo._synth(e_t, None, False) + fo._synth(d_n, None, False) * eps_inv[..., None, None, :, :, None]
 
 
 def test_continuous_fourier_matches_field_xy():

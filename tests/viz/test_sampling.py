@@ -32,10 +32,10 @@ def _disk(r):
     return CallableModule(shape_fn)
 
 
-def _hex_fo(factorization=None):
+def _hex_fo(factorization=None, shape_fn=None):
     as64 = lambda v: torch.as_tensor(v, dtype=DT)
     layers = [Layer(medium_solid=medium(4.0 + 0.3j), medium_void=medium(1.0),
-                    shape_fn=_disk(0.3), thickness=0.25)]
+                    shape_fn=shape_fn or _disk(0.3), thickness=0.25)]
     stack = Stack(medium(1.0), layers, medium(2.25), Lattice.hexagonal(0.6).to(DT))
     model = Model(stack, Source(wavelength=as64([0.9, 1.0]), theta=as64(0.3), phi=as64(0.5)))
     cfg = make_config(nx=24, ny=24, m=3, n=3, truncation="circular", factorization=factorization)
@@ -105,8 +105,15 @@ def test_series_bloch_periodicity():
     assert_close(e1, e0 * ph[..., None, None, None, None])
 
 
-def test_series_continuous_at_pixels():
-    fo = _hex_fo(Factorization())
+def _gray_disk(lattice, nx, ny):
+    """Disk pattern with averaged edge pixels."""
+    p = _disk(0.3)(lattice, nx, ny)
+    return (p + p.roll(1, -1) + p.roll(1, -2) + p.roll((1, 1), (-2, -1))) / 4
+
+
+@pytest.mark.parametrize("shape_fn", [None, CallableModule(_gray_disk)])
+def test_series_continuous_at_pixels(shape_fn):
+    fo = _hex_fo(Factorization(), shape_fn)
     spec = fo.modal.prepared.model_spec
     X, Y = _pixels(spec, 24, 24)
     z = torch.tensor([-0.05, 0.1, 0.2, 0.3], dtype=DT)

@@ -246,3 +246,14 @@ which expresses the fact that the normal and tangential directions span the full
 The factorization in Eqs. (10)–(11) relies on three approximations: (1) $[[\varepsilon T_i]] \approx [[\varepsilon]][[T_i]]$ and $[[\varepsilon^{-1} T_i]] \approx [[\varepsilon^{-1}]][[T_i]]$; (2) $[[T_i T_j]] \approx [[T_i]][[T_j]]$; (3) $[[|T_x|^2]] + [[|T_y|^2]] = I$. The derivation also uses the unit normalization $T_i \to T_i/\sqrt{|T_x|^2+|T_y|^2}$.
 
 These approximations are not exact for truncated Fourier series in general. However, if $\mathbf{T}(x,y)$ is continuous on the material interface and smooth elsewhere, the resulting error is small and the factorization converges at the expected exponential rate. This approach was first introduced in [JOSA A, 18, 2886 (2001)](https://opg.optica.org/josaa/fulltext.cfm?uri=josaa-18-11-2886) and is known as the **fast-Fourier factorization (FFF)**. In this formulation, the factorization challenge shifts from selecting an appropriate Fourier representation of the permittivity to constructing a smooth, periodic tangential vector field $\mathbf{T}(x,y)$ that aligns with the material boundaries. The construction of this field and the resulting correction tensor $[[A_{ij}]]$ used in [RCWA Core](rcwa_core.md) are described in [TVF](tvf.md).
+
+**Averaged pixels.** On the pattern grid each pixel holds the filled fraction $p$ of the solid material, $0 < p < 1$ where an edge crosses it (an averaged or a soft mask). $[[\varepsilon]]$ and $[[\varepsilon^{-1}]]$ are Fourier coefficients of two different functions, so each is averaged over the pixel on its own:
+
+$$
+\begin{align}
+\langle \varepsilon \rangle = p\,\varepsilon_s + (1-p)\,\varepsilon_v, \qquad
+\langle \varepsilon^{-1} \rangle = \frac{p}{\varepsilon_s} + \frac{1-p}{\varepsilon_v} \neq \frac{1}{\langle \varepsilon \rangle}.
+\end{align}
+$$
+
+Both are computed by `LayerSolver.eps_grid`. For a 0/1 mask they are reciprocal.

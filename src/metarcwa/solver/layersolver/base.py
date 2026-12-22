@@ -365,7 +365,7 @@ class LayerSolver:
         if isinstance(medium_solid, IsotropicMediumSpec) and \
                 isinstance(medium_void, IsotropicMediumSpec):
             eps_void = medium_void.eps     # [*B]
-            eps_grid, pattern = self.eps_grid(layer)
+            eps_grid, eps_inv_grid, pattern = self.eps_grid(layer)
 
             if self.tvf is not None:
                 # TVF is geometry-only (detached, sign/scale-invariant in the A-blocks):
@@ -382,7 +382,7 @@ class LayerSolver:
             P, Q, eps_conv, qfact = compute_isotropic(
                 eps_grid, self.m_flat, self.n_flat,
                 self.Kx, self.Ky, tvf_fields,
-                return_parts=True,
+                return_parts=True, epsilon_inv_grid=eps_inv_grid,
             )
             # PML scattered-field formulation: keep what the layer's source
             # vector is built from (metarcwa.solver.scattered), so run() does
@@ -467,16 +467,21 @@ class LayerSolver:
                 f"({type(medium_solid)}, {type(medium_void)})"
             )
 
-    def eps_grid(self, layer: PatternedLayer) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Regularized permittivity grid of an isotropic patterned layer.
+    def eps_grid(self, layer: PatternedLayer) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Regularized grids of ``eps`` and ``1/eps`` of an isotropic patterned layer.
+
+        ``Config.grazing_eps_reg`` is applied to ``eps_solid`` and ``eps_void``
+        before blending. Both grids are pixel averages: where
+        ``0 < pattern < 1`` the second is not the reciprocal of the first.
 
         Returns
         -------
         eps_grid : torch.Tensor
-            ``eps_solid * pattern + eps_void * (1 - pattern)`` with
-            ``Config.grazing_eps_reg`` applied, ``[*G, N_wvl, 1, 1, Ny, Nx]``
-            for a pattern ``[*G, Ny, Nx]`` (one singleton per batch axis of
-            ``kx`` after the wavelength).
+            ``eps_solid * pattern + eps_void * (1 - pattern)``,
+            ``[*G, N_wvl, 1, 1, Ny, Nx]`` for a pattern ``[*G, Ny, Nx]`` (one
+            singleton per batch axis of ``kx`` after the wavelength).
+        eps_inv_grid : torch.Tensor
+            ``pattern / eps_solid + (1 - pattern) / eps_void``, same shape.
         pattern : torch.Tensor
             The pattern cast to ``config.dtype`` and the solver device,
             ``[*G, 1, 1, 1, Ny, Nx]``.
@@ -492,10 +497,12 @@ class LayerSolver:
         # cast it — align with the solver's dtype/device here (no-op if equal).
         pattern = align_pattern(layer.pattern.to(dtype=self.config.dtype, device=self.kx.device),
                                 self.kx.ndim - 1)
-        eps_solid, eps_void = (self.align_wavelength(m.eps)[..., None, None]
-                               for m in (medium_solid, medium_void))
+        eps_solid, eps_void = (
+            _regularize_eps(self.align_wavelength(m.eps)[..., None, None], self.config.grazing_eps_reg)
+            for m in (medium_solid, medium_void))
         eps_grid = eps_solid * pattern + (1 - pattern) * eps_void
-        return _regularize_eps(eps_grid, self.config.grazing_eps_reg), pattern
+        eps_inv_grid = pattern / eps_solid + (1 - pattern) / eps_void
+        return eps_grid, eps_inv_grid, pattern
 
     def align_wavelength(self, t: torch.Tensor) -> torch.Tensor:
         """Per-wavelength ``[N_wvl]`` tensor on the wavelength axis of the

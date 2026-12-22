@@ -89,7 +89,7 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 | `lattice.py` | `Lattice`: 2D Bravais lattice vectors `a1`, `a2`; `Lattice.rectangular(px, py)`, `Lattice.hexagonal(a, orientation=...)` |
 | `pml.py` | `PML(width, profile, method="stretch")` lateral PML (rectangular lattice only), profiles `StretchAbsorbProfile` / `PolynomialProfile`; `PMLSpec(sx, sy, physical_x, physical_y)` stretch + physical-region masks on the grid; `PML.pad` edge-pads patterns into the PML (`Stack(pml=...)`) |
 | `view.py` | `StackView(stack, nx, ny)`: material-id (`Medium` identity) and permittivity slices on the pattern grid (`material_xy/xz/yz`, `eps_xy/xz/yz`), `interfaces`, `element_index(z)`, `pml_mask`; `eps_planes(spec, ny, nx)` per-element ε planes of a `StackSpec`/`ModelSpec` |
-| `adapters.py` | `from_metashapes(shape, soft=, softness=)` → `shape_fn`; `from_dispertorch(model)` → `eps_fn` (optional-extra bridges) |
+| `adapters.py` | `from_metashapes(shape, soft=, softness=, samples=)` → `shape_fn` (`samples`: `1` or even, area-averaged hard mask); `from_dispertorch(model)` → `eps_fn` (optional-extra bridges) |
 | `nn_helpers.py` | `register` (tensor → param/buffer), `CallableModule` (wrap a callable + its deps as an `nn.Module`) |
 
 ### `src/metarcwa/solver/` — numerics
@@ -107,7 +107,7 @@ vector sweep over the prefix S-matrices the composition keeps, `_compose(keep=Tr
 | `fields.py` | Field numerics: `incident_amplitudes`, `gap_amplitudes` (backward sweep, also for matexp sub-slices), `modal_coefficients` / `modal_field` / `modal_particular` (eigenmode interior, stable reference planes), `transfer_slices` / `transfer_field` (matexp interior: sub-stack of slices + intra-slice `expm`), `longitudinal` (`Ez`, `Hz`), `normal_projector` / `continuous_parts` (TVF continuous reconstruction) |
 | `blockmatrix.py` | `Block` / `Block2x2`: structured operator algebra + Redheffer star product; `apply_vec` / `solve_vec` (operator × dense vector) |
 | `convolution.py` | Fourier convolution matrix helpers |
-| `layersolver/base.py` | `LayerSolver`: `.prepare(element)` builds a `LayerOperator` (expensive: TVF/convolution/eigendecomp, unless `modesolver="matexp"` — see gotchas); `.smatrix(op)` delegates to `op.smatrix(background)` (cheap, unless `matexp`); `.run(element)` = both (there is no `.solve()`); `.eps_grid(layer)` (regularized patterned grid, shared with field `Ez`); precomputes vacuum modes `W0`/`V0`/`background` |
+| `layersolver/base.py` | `LayerSolver`: `.prepare(element)` builds a `LayerOperator` (expensive: TVF/convolution/eigendecomp, unless `modesolver="matexp"` — see gotchas); `.smatrix(op)` delegates to `op.smatrix(background)` (cheap, unless `matexp`); `.run(element)` = both (there is no `.solve()`); `.eps_grid(layer)` → `(eps, 1/eps, pattern)` (regularized pixel averages, shared with fields); precomputes vacuum modes `W0`/`V0`/`background` |
 | `layersolver/operator.py` | `LayerOperator`: structural `Protocol` (`thickness`, `.smatrix()`, `.transfer()`), not one concrete type — matches the `Entry` Protocol pattern in `blockmatrix.py`. `ModalOperator` is the `(lam, W, V, thickness)` implementation used by `eigsolver`/`homogeneous_modes`. `Background` bundles `W0`/`V0`/`wvl`. |
 | `layersolver/homogeneous.py` | `homogeneous_modes`: closed-form modes (no eigensolver) |
 | `layersolver/_modes.py` | Shared by both mode solvers: `_branch_select`, regularized `1/λ` (`_lam_inv_block`), `_regularize_eps` (grazing), opt-in `_warn_grazing` |
@@ -255,7 +255,7 @@ Functions take `ax=None`, return `ax`; `plane="xy"` at `z`, `"xz"` at `y`, `"yz"
   geometry axis once `G` exists. Use `_batch.align_wavelength` / `LayerSolver.align_wavelength`.
   `LayerSolver.wvl` / `Background.wvl` are stored as `[N_wl, 1, 1]`; `S_prop`, `transfer_matrix`,
   `ModalOperator.transfer` take `wvl`/`k0` broadcastable against the batch dims. `LayerSolver.eps_grid`
-  returns `[*G, N_wl, 1, 1, Ny, Nx]`. `FieldObservables._batch` comes from the reflected/transmitted
+  returns grids `[*G, N_wl, 1, 1, Ny, Nx]`. `FieldObservables._batch` comes from the reflected/transmitted
   amplitudes (the excitation has no `G`).
 
 **PML-specific:**

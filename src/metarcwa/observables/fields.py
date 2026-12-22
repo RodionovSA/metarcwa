@@ -227,7 +227,7 @@ class FieldObservables(Observables):
         return solve
 
     def _factorization(self, k: int):
-        """``(projector, [[1/eps]]^-1 solve, eps grid [*B', ny, nx])`` of a layer
+        """``(projector, [[1/eps]]^-1 solve, 1/eps grid [*B', ny, nx])`` of a layer
         with a TVF factorization (cached), ``None`` for any other element."""
         if k in self._fact:
             return self._fact[k]
@@ -235,9 +235,9 @@ class FieldObservables(Observables):
         out = None
         if tvf is not None:
             ls = self.modal.prepared.layersolver
-            eps = to_complex(ls.eps_grid(self._element_spec(k))[0])   # [*G, N_wl, 1, 1, ny, nx]
-            inv = convolution_matrix(1.0 / eps, ls.m_flat, ls.n_flat)
-            out = (normal_projector(tvf, ls.m_flat, ls.n_flat), self._lu_solver(inv), eps)
+            eps_inv = to_complex(ls.eps_grid(self._element_spec(k))[1])   # [*G, N_wl, 1, 1, ny, nx]
+            inv = convolution_matrix(eps_inv, ls.m_flat, ls.n_flat)
+            out = (normal_projector(tvf, ls.m_flat, ls.n_flat), self._lu_solver(inv), eps_inv)
         self._fact[k] = out
         return out
 
@@ -495,8 +495,8 @@ class FieldObservables(Observables):
             o = self._synth(self._element_fields(k, z, tuple(others)), pix, zipped)
             parts.update({c: o.select(cdim, i) for i, c in enumerate(others)})
 
-        proj, inv_solve, eps = fact
-        eps_pix = self._place(eps if pix is None else eps[..., pix[0], pix[1]], pix, zipped)
+        proj, inv_solve, eps_inv = fact
+        inv_pix = self._place(eps_inv if pix is None else eps_inv[..., pix[0], pix[1]], pix, zipped)
 
         def split(h):                                               # [*B, Nz, 2, Nh, n] -> real space
             Nz, _, Nh, ncol = h.shape[-4:]
@@ -504,7 +504,7 @@ class FieldObservables(Observables):
             etx, ety, dnx, dny = (v.reshape(*v.shape[:-1], Nz, ncol).movedim(-2, -3)
                                   for v in continuous_parts(*flat, proj, inv_solve))
             return (self._synth(torch.stack([etx, ety], -3), pix, zipped)
-                    + self._synth(torch.stack([dnx, dny], -3), pix, zipped) / eps_pix)
+                    + self._synth(torch.stack([dnx, dny], -3), pix, zipped) * inv_pix)
 
         e = split(self._element_fields(k, z, ("Ex", "Ey")))
         if self.modal.background is not None:
