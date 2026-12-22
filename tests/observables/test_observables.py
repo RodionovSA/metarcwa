@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from metarcwa.model.base import Model
+from metarcwa.model.layer import Layer
 from metarcwa.model.stack import Stack
 from metarcwa.model.medium import IsotropicMedium
 from metarcwa.model.lattice import Lattice
@@ -16,7 +17,7 @@ from metarcwa.model.source import Source
 from metarcwa.model.nn_helpers import CallableModule
 from metarcwa.solver.base import Solver
 from metarcwa.solver.config import Config
-from metarcwa.observables import Observables
+from metarcwa.observables import FieldObservables, Observables
 
 # Numerical-agreement tolerance vs. independently-computed Fresnel formulas.
 # Matches the project's own established cross-check tolerance for "should
@@ -141,3 +142,78 @@ class TestEnergyConservation:
             R = rs.abs().item() ** 2 + rp.abs().item() ** 2
             T = kz_ratio * (ts.abs().item() ** 2 + tp.abs().item() ** 2)
             assert R + T == pytest.approx(1.0, abs=ATOL)
+
+
+def _l_shape_model(theta, phi, wavelength=0.8, px=1.0, dtype=torch.float64):
+    """One patterned layer with an L-shaped (symmetry-free) inclusion."""
+    def shape_fn(lattice, nx, ny):
+        x = (torch.arange(nx, dtype=dtype) + 0.5) / nx
+        y = ((torch.arange(ny, dtype=dtype) + 0.5) / ny)[:, None]
+        bar = (x > 0.3) & (x < 0.7) & (y > 0.3) & (y < 0.4)
+        stem = (x > 0.3) & (x < 0.4) & (y > 0.3) & (y < 0.7)
+        return (bar | stem).to(dtype)
+
+    layer = Layer(medium_solid=IsotropicMedium(_const_eps(4.0)),
+                  medium_void=IsotropicMedium(_const_eps(1.0)),
+                  shape_fn=CallableModule(shape_fn), thickness=0.3)
+    stack = Stack(IsotropicMedium(_const_eps(1.0)), [layer], IsotropicMedium(_const_eps(2.25)),
+                  Lattice.rectangular(px, 1.1))
+    as_dt = lambda v: torch.as_tensor(v, dtype=dtype)
+    return Model(stack, Source(wavelength=as_dt(wavelength), theta=as_dt(theta), phi=as_dt(phi)))
+
+
+def _l_shape_solution(*args, dtype=torch.float64, fields=False, **kw):
+    config = Config(dtype=dtype, nx=20, ny=20, m=2, n=2, factorization=None)
+    return Solver(_l_shape_model(*args, dtype=dtype, **kw), config).run(fields=fields)
+
+
+class TestBasisDirection:
+
+    PHI = [0.0, math.radians(100), math.pi, math.radians(-100), math.radians(-30)]
+
+    @pytest.mark.parametrize("kind", ["reflection", "transmission"])
+    @pytest.mark.parametrize("order", [(0, 0), (1, 0), (0, 1)])
+    def test_normal_incidence_jones_independent_of_phi(self, kind, order):
+        obs = Observables(_l_shape_solution(0.0, self.PHI))
+        J = obs.jones(kind, out_order=order)[0, 0]
+        assert J[0].abs().max() > 1e-3
+        torch.testing.assert_close(J, J[:1].expand_as(J))
+
+    def test_normal_incidence_fields_independent_of_phi(self):
+        sol = _l_shape_solution(0.0, self.PHI, fields=True)
+        F = FieldObservables(sol).fourier(torch.tensor([0.1], dtype=torch.float64))[0, 0]
+        torch.testing.assert_close(F, F[:1].expand_as(F))
+
+    @pytest.mark.parametrize("wavelength, px", [(0.71, 1.05), (0.8, 1.3), (0.55, 0.9)])
+    def test_order_along_normal_float32_matches_float64(self, wavelength, px):
+        """kx0 - 2 pi / px / k0 = 0 up to round-off: its sign must not set the basis."""
+        J32, J64 = (
+            Observables(_l_shape_solution(math.asin(wavelength / px), 0.0, wavelength, px, dtype=dt))
+            .jones("transmission", out_order=(-1, 0)).to(torch.complex128)
+            for dt in (torch.float32, torch.float64))
+        torch.testing.assert_close(J32, J64, atol=1e-4, rtol=1e-3)
+
+    @pytest.mark.parametrize("quantity", ["jones_00", "jones_10", "fields"])
+    @pytest.mark.parametrize("theta, phi", [(0.0, 0.0), (0.3, 0.7)])
+    def test_angle_gradients_match_finite_difference(self, quantity, theta, phi):
+        config = Config(dtype=torch.float64, nx=20, ny=20, m=2, n=2, factorization=None)
+
+        def f(th, ph):
+            model = _l_shape_model(0.0, 0.0)
+            for name, value in (("theta", th), ("phi", ph)):
+                del model.source._buffers[name]
+                setattr(model.source, name, value)
+            sol = Solver(model, config).run(fields=quantity == "fields")
+            if quantity == "fields":
+                F = FieldObservables(sol).fourier(torch.tensor([0.1], dtype=torch.float64))
+                return F[..., 0].abs().pow(2).sum()
+            order = (0, 0) if quantity == "jones_00" else (1, 0)
+            return Observables(sol).jones("transmission", out_order=order)[..., 0, 0].abs().pow(2).sum()
+
+        x = [torch.tensor(v, dtype=torch.float64, requires_grad=True) for v in (theta, phi)]
+        grad = torch.stack(torch.autograd.grad(f(*x), x))
+        h = 1e-5
+        with torch.no_grad():
+            fd = torch.stack([(f(x[0] + h, x[1]) - f(x[0] - h, x[1])) / (2 * h),
+                              (f(x[0], x[1] + h) - f(x[0], x[1] - h)) / (2 * h)])
+        torch.testing.assert_close(grad, fd, atol=1e-6, rtol=1e-5)

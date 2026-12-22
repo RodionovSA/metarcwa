@@ -58,7 +58,7 @@ from metarcwa.model.medium import IsotropicMediumSpec, MediumSpec
 from metarcwa.solver.blockmatrix import apply_vec, solve_vec
 from metarcwa.solver.layersolver.homogeneous import homogeneous_modes
 from metarcwa.solver.layersolver._modes import _regularize_eps
-from metarcwa.solver.polarization import sp_matrix
+from metarcwa.solver.polarization import azimuth, sp_matrix
 from metarcwa.solver.smatrix import S_boundary, S_prop
 
 
@@ -213,7 +213,7 @@ def solve_background(model_spec: ModelSpec, grazing_eps_reg: float = 0.0,
 
     kz_inc = lam_l[0][..., 0] / 1j
     n_inc = torch.sqrt(model_spec.incidence.eps).reshape(-1, 1, 1)
-    a = sp_matrix(kx0, ky0, kz_inc, n_inc, torch.atan2(ky0, kx0))   # [*B, 2, 2]
+    a = sp_matrix(kx0, ky0, kz_inc, n_inc, azimuth(kx0, ky0))        # [*B, 2, 2]
 
     c_plus, c_minus = [a], [apply_vec(total.a, a)]
     for i in range(1, L + 1):

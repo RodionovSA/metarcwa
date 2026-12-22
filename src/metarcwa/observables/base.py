@@ -84,7 +84,7 @@ from typing import Literal, Tuple
 import torch
 
 from metarcwa.solver.base import ModalSolution
-from metarcwa.solver.polarization import sp_matrix, sp_vectors
+from metarcwa.solver.polarization import azimuth, sp_matrix, sp_vectors
 from metarcwa.solver.blockmatrix import Block, Block2x2, apply_vec
 from metarcwa.solver.layersolver.homogeneous import homogeneous_kz
 from metarcwa.solver.layersolver._modes import _regularize_eps
@@ -173,13 +173,13 @@ class Observables:
         ``Block2x2`` of DIAG leaves over harmonics.
 
         Regularizes the ``rho -> 0`` (normal-incidence) singularity by
-        falling back to the global azimuth ``phi0 = atan2(ky0, kx0)`` for
+        falling back to the global azimuth ``phi0 = azimuth(kx0, ky0)`` for
         the affected harmonic(s). Same basis as the background solve
         (:func:`~metarcwa.solver.polarization.sp_vectors`).
         """
         ls = self.modal.prepared.layersolver
         model_spec = self.modal.prepared.model_spec
-        phi0 = torch.atan2(model_spec.ky0, model_spec.kx0)[..., None]  # [...,1], broadcasts vs Nh
+        phi0 = azimuth(model_spec.kx0, model_spec.ky0)[..., None]  # [...,1], broadcasts vs Nh
         sx, sy, px, py = sp_vectors(ls.kx, ls.ky, kz, n, phi0)
         return Block2x2(
             Block(Block.DIAG, sx), Block(Block.DIAG, px),
@@ -391,7 +391,7 @@ class Observables:
         else:
             raise ValueError(f"kind must be 'reflection' or 'transmission', got {kind!r}")
         n = torch.sqrt(medium.eps).reshape(-1, 1, 1)
-        R = sp_matrix(bg.kx0, bg.ky0, sign * bg.lam[i] / 1j, n, torch.atan2(bg.ky0, bg.kx0))
+        R = sp_matrix(bg.kx0, bg.ky0, sign * bg.lam[i] / 1j, n, azimuth(bg.kx0, bg.ky0))
         return torch.linalg.solve(R, tangential.to(R.dtype))
 
     def _background_face(self, kind: Kind) -> torch.Tensor:

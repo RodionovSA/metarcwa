@@ -32,7 +32,7 @@ from metarcwa.solver.layersolver.homogeneous import homogeneous_kz
 from metarcwa.solver.layersolver.isotropic import compute_A
 from metarcwa.solver.layersolver.matexpsolver import (
     slice_count, system_matrix, transfer_matrix, transfer_to_smatrix)
-from metarcwa.solver.polarization import sp_matrix
+from metarcwa.solver.polarization import azimuth, sp_matrix
 from metarcwa.solver.scattered import _affine_slice, exp_integral
 from metarcwa.solver.smatrix import AffineS, _add
 
@@ -59,7 +59,7 @@ def incident_amplitudes(prepared, scattered: bool) -> torch.Tensor:
     kz = homogeneous_kz(eps, ls.kx, ls.ky)[..., i0]                   # [*B]
     n = spec.incidence.refractive_index()
     n = n.reshape(n.shape + (1,) * (kz.ndim - n.ndim))
-    phi0 = torch.atan2(spec.ky0, spec.kx0)
+    phi0 = azimuth(spec.kx0, spec.ky0)
     M = sp_matrix(ls.kx[..., i0], ls.ky[..., i0], kz, n, phi0)       # [*B, 2, 2]
     t = torch.zeros(*M.shape[:-2], 2 * Nh, 2, dtype=M.dtype, device=M.device)
     if scattered:

@@ -72,6 +72,22 @@ def _obs(model, **kw):
 
 class TestBackground:
 
+    def test_normal_incidence_independent_of_phi(self):
+        spec = lambda phi: _model(phi=phi).spec(nx=32, ny=4)
+        ref, rot = (solve_background(spec(phi)).excitation for phi in (0.0, math.radians(100)))
+        assert_close(rot, ref)
+
+    def test_normal_incidence_angle_gradients_finite(self):
+        model = _model()
+        angles = [torch.zeros((), dtype=DT, requires_grad=True) for _ in range(2)]
+        for name, value in zip(("theta", "phi"), angles):
+            del model.source._buffers[name]
+            setattr(model.source, name, value)
+        J = _obs(model).jones("transmission")
+        # The ridge is mirror-symmetric: both derivatives vanish at normal incidence.
+        for g in torch.autograd.grad(J.abs().pow(2).sum(), angles):
+            assert_close(g, torch.zeros_like(g), atol=1e-9, rtol=0)
+
     def test_fresnel_interface(self):
         theta, n2 = 0.5, 1.5
         stack = Stack(incidence=_medium(1.0), layers=[], transmission=_medium(n2 ** 2),
